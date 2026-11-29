@@ -385,6 +385,15 @@ class AgentRunner:
                     read, problems = read_tool_input(
                         tu.get("input") or {}, schemas.get(tu.get("name", ""), {})
                     )
+                    tool = system_by_name.get(tu.get("name", ""))
+                    if not problems and tool is not None and tool.expand_input is not None and len(gated) < len(tool_uses):
+                        # It builds on what other calls write, and those of this
+                        # turn only run once it is decided: it goes alone, after.
+                        problems = ["send this call alone, in a message after the calls it builds on have run"]
+                    if not problems:
+                        # What the call names is filled in, and the whole is
+                        # checked, before the user is asked to approve it.
+                        read, problems = await _expanded(tool, read, call_context)
                     if problems:
                         unreadable[tu.get("id", "")] = problems
                     else:
@@ -687,12 +696,35 @@ class AgentRunner:
                 continue
 
             # The approval holds the input as it was read before it was put to
-            # the user (JSON text decoded); the stored call is read the same
-            # way, so only a real correction by the user counts as an edit.
+            # the user (JSON text decoded, then expanded); the stored call is
+            # read the same way, so only a real correction by the user counts
+            # as an edit.
             if decision is not None and tool_name in system_by_name:
                 tool_input, _ = read_tool_input(
                     tool_input, system_by_name[tool_name].input_schema
                 )
+            if tool_name in system_by_name and system_by_name[tool_name].expand_input is not None:
+                expanded, problems = await _expanded(system_by_name[tool_name], tool_input, call_context)
+                if problems:
+                    content = (
+                        "Not run: its input cannot be used. " + "; ".join(problems)
+                        + ". Send this call again with that fixed."
+                    )
+                    tool_result_blocks.append(
+                        {"type": "tool_result", "tool_use_id": tool_call_id, "content": content, "is_error": True}
+                    )
+                    await emitter.emit(
+                        RunEventType.tool_result,
+                        node_id=node_id,
+                        payload={
+                            "tool_use_id": tool_call_id,
+                            "name": tool_name,
+                            "is_error": True,
+                            "output_preview": _preview(content),
+                        },
+                    )
+                    continue
+                tool_input = expanded
 
             # Approved with corrected inputs (the user fixed the call in the
             # app's own form): it runs as approved, and says so in its result.
@@ -1129,6 +1161,19 @@ def _system_to_llm_tool(tool: SystemTool, *, deferred: bool = False) -> LLMToolD
         deferred=deferred,
         strict=getattr(tool, "strict", False),
     )
+
+
+async def _expanded(
+    tool: SystemTool | None, tool_input: dict[str, Any], call_context: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """``(the input as the tool expands it, problems)`` — the input as it came
+    when the tool has no expander; a ValueError it raises is the problem."""
+    if tool is None or tool.expand_input is None:
+        return tool_input, []
+    try:
+        return await tool.expand_input(dict(tool_input), call_context), []
+    except ValueError as exc:
+        return tool_input, [str(exc) or "its input cannot be used"]
 
 
 async def _invoke_system_tool(

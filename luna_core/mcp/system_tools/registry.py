@@ -81,6 +81,14 @@ class SystemTool:
     # ToolDefinition.strict): for a large nested input the model may otherwise
     # send as broken JSON text.
     strict: bool = False
+    # The call's input as it runs and as it is put to the user, from what the
+    # model sent: ``await expand_input(input, call_context)``. A host fills in
+    # what the call names instead of carrying it (a draft built by earlier
+    # calls) and checks the whole before anyone approves it; a ValueError is
+    # the call's problem, sent back to the model as an unreadable input is.
+    # It must give the same result each time for the same input: it runs
+    # again on resume, so an approved call is never mistaken for an edited one.
+    expand_input: Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
 
 
 class SystemToolRegistry:
