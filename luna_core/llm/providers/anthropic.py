@@ -174,7 +174,54 @@ def _is_connection_drop(exc: BaseException) -> bool:
     return False
 
 
-def _tools_to_anthropic(tools: list[ToolDefinition]) -> list[dict[str, Any]]:
+#: Schema keywords strict tool use does not take: the host validates them
+#: itself once the input arrives, so they only leave the wire schema.
+_STRICT_DROPPED = frozenset({
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
+})
+
+
+#: Tools whose strict schema the API refused, sent loose from then on (per
+#: process: one refusal is enough to know).
+_LOOSE_TOOLS: set[str] = set()
+
+
+def _loosened(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same tools with no strict flag (their schema is still a valid one)."""
+    return [{k: v for k, v in t.items() if k != "strict"} for t in tools]
+
+
+def strict_schema(schema: dict[str, Any]) -> dict[str, Any] | None:
+    """``schema`` as strict tool use takes it — every object closed
+    (``additionalProperties: false``, a ``required`` list), the constraints it
+    does not take left out — or None when it cannot be held to one: an object
+    open to any key, or a schema that refers to itself."""
+    if '"$ref"' in json.dumps(schema):
+        return None
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [walk(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: walk(v) for k, v in node.items() if k not in _STRICT_DROPPED}
+        if out.get("type") == "object" or "properties" in out:
+            if out.get("additionalProperties") not in (None, False) or not out.get("properties"):
+                raise ValueError("an open object")
+            out["additionalProperties"] = False
+            out.setdefault("required", [])
+        return out
+
+    try:
+        return walk(schema)
+    except ValueError:
+        return None
+
+
+def _tools_to_anthropic(
+    tools: list[ToolDefinition], *, strict_ok: bool = False, loose: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for tool in tools:
         schema = dict(tool.input_schema or {})
@@ -182,6 +229,11 @@ def _tools_to_anthropic(tools: list[ToolDefinition]) -> list[dict[str, Any]]:
         if schema["type"] == "object":
             schema.setdefault("properties", {})
         item = {"name": tool.name, "description": tool.description, "input_schema": schema}
+        if tool.strict and strict_ok and tool.name not in loose:
+            held = strict_schema(schema)
+            if held is not None:
+                item["input_schema"] = held
+                item["strict"] = True
         if tool.deferred:
             item["defer_loading"] = True
         out.append(item)
@@ -859,7 +911,7 @@ class AnthropicProvider(StreamingTurnProvider):
         )
         wire_tools = [
             *_server_tools(builtin_tools, spec, timezone),
-            *_tools_to_anthropic(tools),
+            *_tools_to_anthropic(tools, strict_ok=spec.structured_outputs, loose=frozenset(_LOOSE_TOOLS)),
         ]
         wire_messages = _canonical_to_anthropic_messages(
             messages,
@@ -948,6 +1000,19 @@ class AnthropicProvider(StreamingTurnProvider):
                     request, turn, run_id=run_id, node_id=node_id, redis=redis, build_io=build_io,
                     retry_left=attempt < settings.anthropic_stream_retries,
                 )
+            except anthropic.BadRequestError as exc:
+                # A strict schema the API will not take: the call goes again
+                # loose, and that tool stays loose for this provider from now on.
+                strict = [t for t in request.get("tools") or [] if t.get("strict")]
+                if not strict or turn.text_parts:
+                    raise
+                _LOOSE_TOOLS.update(t["name"] for t in strict)
+                logger.warning(
+                    "strict tool schema refused (%s): %s sent loose from now on",
+                    exc, ", ".join(t["name"] for t in strict),
+                )
+                request = {**request, "tools": _loosened(request["tools"])}
+                del turn.thinking_parts[thinking:]
             except Exception as exc:  # noqa: BLE001 — sorted below
                 if (
                     attempt >= settings.anthropic_stream_retries

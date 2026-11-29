@@ -77,6 +77,10 @@ class SystemTool:
     # is asked once for the message that goes with it, and this cue says what
     # that message must carry. None: the call needs no words.
     words_cue: str | None = None
+    # Its input is held to the schema by the provider where it can (see
+    # ToolDefinition.strict): for a large nested input the model may otherwise
+    # send as broken JSON text.
+    strict: bool = False
 
 
 class SystemToolRegistry:

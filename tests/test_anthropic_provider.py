@@ -742,3 +742,77 @@ async def test_fast_model_is_the_newest_active_model_of_the_fast_line():
     assert await provider.fast_model() == "h-new"
     assert await provider.latest_model("sonnet") == "s-newest"
     assert await provider.latest_model("opus") is None
+
+
+# ----------------------------------------------------------- strict tools
+
+_PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "crop": {"type": "string", "maxLength": 200},
+        "phases": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "days": {"type": "integer", "minimum": 1, "maximum": 400},
+                    "needs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}}}},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["crop", "phases"],
+}
+
+
+def test_a_schema_held_to_strict_closes_every_object_and_drops_what_it_cannot_take():
+    from luna_core.llm.providers.anthropic import strict_schema
+
+    held = strict_schema(_PLAN_SCHEMA)
+    phase = held["properties"]["phases"]["items"]
+    need = phase["properties"]["needs"]["items"]
+    assert held["additionalProperties"] is False and need["additionalProperties"] is False
+    assert need["required"] == []
+    assert "maxLength" not in held["properties"]["crop"]
+    assert "minItems" not in held["properties"]["phases"]
+    assert phase["properties"]["days"] == {"type": "integer"}
+    assert _PLAN_SCHEMA["properties"]["crop"] == {"type": "string", "maxLength": 200}  # untouched
+    # An object open to any key cannot be held to a schema.
+    assert strict_schema({"type": "object", "properties": {"plan": {"type": "object"}}}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_strict_tool_goes_strict_and_falls_back_loose_when_the_api_refuses_it():
+    import luna_core.llm.providers.anthropic as provider_module
+
+    provider_module._LOOSE_TOOLS.discard("create_plan")
+    tool = ToolDefinition(name="create_plan", description="d", input_schema=_PLAN_SCHEMA, strict=True)
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.test"))
+    refused = anthropic.BadRequestError("schema too complex", response=response, body=None)
+    client = _FakeClient([
+        _FakeStream([], None, error=refused),
+        _FakeStream([], _final([_text_block("ok")])),
+        _FakeStream([], _final([_text_block("ok")])),
+    ])
+    provider = _provider(client)
+    await _complete(provider, _FakeRedis(), _CapturingIO(), tools=[tool])
+
+    first, second = client.requests[0]["tools"][0], client.requests[1]["tools"][0]
+    assert first["strict"] is True and first["input_schema"]["additionalProperties"] is False
+    assert "strict" not in second  # the same call, sent again loose
+    await _complete(provider, _FakeRedis(), _CapturingIO(), tools=[tool])
+    assert "strict" not in client.requests[2]["tools"][0]  # and loose from then on
+    provider_module._LOOSE_TOOLS.discard("create_plan")
+
+
+@pytest.mark.asyncio
+async def test_a_tool_not_marked_strict_is_sent_as_it_is():
+    tool = ToolDefinition(name="note", description="d", input_schema=_PLAN_SCHEMA)
+    client = _FakeClient([_FakeStream([], _final([_text_block("ok")]))])
+    await _complete(_provider(client), _FakeRedis(), _CapturingIO(), tools=[tool])
+    sent = client.requests[0]["tools"][0]
+    assert "strict" not in sent and "additionalProperties" not in sent["input_schema"]

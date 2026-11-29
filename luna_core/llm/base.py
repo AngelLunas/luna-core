@@ -38,6 +38,9 @@ class ToolDefinition(BaseModel):
     # Loaded on demand where the provider can search tools (see
     # AgentSystemToolGrant.deferred); a plain tool everywhere else.
     deferred: bool = False
+    # Its input must match the schema exactly, where the provider can hold the
+    # model to it (a large nested input sent as broken JSON text cannot run).
+    strict: bool = False
 
 
 class AbortSignalError(RuntimeError):

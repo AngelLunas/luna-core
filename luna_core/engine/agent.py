@@ -1127,6 +1127,7 @@ def _system_to_llm_tool(tool: SystemTool, *, deferred: bool = False) -> LLMToolD
         description=tool.description,
         input_schema=tool.input_schema,
         deferred=deferred,
+        strict=getattr(tool, "strict", False),
     )
 
 
