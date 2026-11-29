@@ -823,3 +823,16 @@ def test_the_main_model_is_the_one_that_read_the_prompt_from_the_cache():
         "claude-sonnet-5-5": {"inputTokens": 2, "outputTokens": 4, "cacheReadInputTokens": 34262},
     }}
     assert _resolved_model(event, "sonnet") == "claude-sonnet-5-5"
+
+
+def test_a_history_that_ends_on_an_assistant_hands_the_turn_over():
+    # A hand-over right after the last agent spoke: nothing new from the user,
+    # so <latest> tells the new agent the turn is its own.
+    from luna_core.llm.providers._turn import HANDOFF_CUE
+
+    rendered = _render_transcript([
+        {"role": "user", "content": "vamos con ello"},
+        {"role": "assistant", "content": "Listo: te dejo con el mentor."},
+    ])
+    assert rendered.endswith(f"<latest>\n<user>{HANDOFF_CUE}</user>\n</latest>")
+

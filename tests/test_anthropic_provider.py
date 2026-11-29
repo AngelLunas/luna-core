@@ -368,6 +368,24 @@ async def test_a_turn_over_an_empty_history_carries_the_opening_cue():
 
 
 @pytest.mark.asyncio
+async def test_a_history_that_ends_on_an_assistant_carries_the_handoff_cue():
+    # A hand-over runs the new agent right after the last one spoke: models
+    # that take no prefill need the user's turn last, and only the call gets it.
+    from luna_core.llm.providers._turn import HANDOFF_CUE
+
+    client = _FakeClient([_FakeStream([], _final([_text_block("Hola, sigo yo.")]))])
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "text", "text": "vamos con ello"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Te dejo con el mentor."}]},
+    ]
+    await _complete(_provider(client), _FakeRedis(), _CapturingIO(), messages=history)
+
+    sent = client.requests[0]["messages"]
+    assert sent[-1] == {"role": "user", "content": [{"type": "text", "text": HANDOFF_CUE}]}
+    assert len(history) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_turn_that_ends_without_a_reply_is_asked_once_more():
     client = _FakeClient([
         _FakeStream([], _final([])),

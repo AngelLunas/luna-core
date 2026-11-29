@@ -49,6 +49,7 @@ from luna_core.llm.base import (
 )
 from luna_core.engine.emitter import publish_run_event
 from luna_core.llm.providers._turn import (
+    HANDOFF_CUE,
     ImageResolver,
     StreamingTurnProvider,
     _anthropic_usage_shim,
@@ -231,6 +232,10 @@ def _render_transcript(openai_msgs: list[dict[str, Any]]) -> str:
     latest = [
         line for m in openai_msgs[last_assistant + 1 :] for line in _render_entry(m)
     ]
+    if not latest:
+        # A hand-over right after the last agent spoke: nothing new from the
+        # user, so the new agent is told the turn is its own.
+        latest = [f"<user>{_xml_escape(HANDOFF_CUE)}</user>"]
     parts: list[str] = []
     if history:
         parts.append(

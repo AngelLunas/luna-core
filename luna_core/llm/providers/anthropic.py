@@ -49,6 +49,7 @@ from luna_core.llm.base import (
 )
 from luna_core.llm.providers._turn import (
     _LABELED_KINDS,
+    HANDOFF_CUE,
     ImageResolver,
     SessionFactory,
     StreamingTurnProvider,
@@ -876,6 +877,10 @@ class AnthropicProvider(StreamingTurnProvider):
             # opening question): the Messages API needs one message, so the
             # call carries a cue the conversation never stores.
             wire_messages = [{"role": "user", "content": [{"type": "text", "text": OPENING_CUE}]}]
+        elif wire_messages[-1].get("role") == "assistant":
+            # A hand-over right after the last agent spoke: the history ends
+            # with its words, and the call needs the user's turn after them.
+            wire_messages = [*wire_messages, {"role": "user", "content": [{"type": "text", "text": HANDOFF_CUE}]}]
         request: dict[str, Any] = {
             "model": model,
             "max_tokens": spec.max_tokens,

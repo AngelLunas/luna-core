@@ -76,6 +76,27 @@ async def test_one_handoff_redispatches_to_new_agent():
 
 
 @pytest.mark.asyncio
+async def test_a_hop_that_fails_answers_with_the_turn_before_it():
+    # The receiving agent's call fails (a model that refuses the history, an
+    # outage): the user's message and the last agent's reply are saved, so the
+    # request answers with them instead of failing the send.
+    onboarding, mentor = _Agent("onboarding"), _Agent("mentor")
+
+    async def resolver(_db, _convo):
+        return mentor
+
+    async def send(**_kw):
+        raise RuntimeError("400 prefill")
+
+    request = _request(SimpleNamespace(send=send), resolver)
+    agent, result = await _follow_handoffs(
+        None, request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), onboarding, "the summary"
+    )
+    assert agent is onboarding
+    assert result == "the summary"
+
+
+@pytest.mark.asyncio
 async def test_pingpong_is_capped():
     orch, doc = _Agent("orch"), _Agent("doc")
     flip = [doc, orch] * MAX_HANDOFF_HOPS * 2  # never stabilises

@@ -930,27 +930,38 @@ async def _follow_handoffs(
         if next_agent.id == agent.id:
             break
         await _emit_routing_decided(io, from_agent=agent, to_agent=next_agent)
-        agent = next_agent
         system_prompt = await _augment_system_prompt(
-            request, db, conversation, agent, query
+            request, db, conversation, next_agent, query
         )
-        preamble = handoff_preamble(agent)
+        preamble = handoff_preamble(next_agent)
         system_prompt = (
             f"{system_prompt}\n\n{preamble}" if system_prompt else preamble
         )
-        result = await runner.send(
-            agent=agent,
-            conversation_id=conversation.id,
-            new_message=None,
-            db=db,
-            redis=redis,
-            system_prompt=system_prompt,
-            extra_call_context=await _call_context(request, db, user_id),
-            image_resolver=await _image_resolver(
-                request, db, conversation, agent, user_id
-            ),
-            context_policy=await _context_policy(request, db, agent),
-        )
+        try:
+            next_result = await runner.send(
+                agent=next_agent,
+                conversation_id=conversation.id,
+                new_message=None,
+                db=db,
+                redis=redis,
+                system_prompt=system_prompt,
+                extra_call_context=await _call_context(request, db, user_id),
+                image_resolver=await _image_resolver(
+                    request, db, conversation, next_agent, user_id
+                ),
+                context_policy=await _context_policy(request, db, next_agent),
+            )
+        except Exception:  # noqa: BLE001 — the turn before it is saved; a failed hop is not a failed send
+            # The user's message and the last agent's reply are already in the
+            # conversation, and the new agent holds it for the next message:
+            # the request answers with what was said, never «send failed».
+            logger.exception(
+                "handoff hop to %s failed in conversation %s", next_agent.name, conversation.id
+            )
+            if db is not None and not db.is_active:
+                await db.rollback()
+            break
+        agent, result = next_agent, next_result
         hops += 1
     return agent, result
 

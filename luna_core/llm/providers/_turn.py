@@ -46,6 +46,12 @@ ImageResolver = Callable[[str], Awaitable[str | None]]
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
+#: What a call whose history ends on an assistant's message sends after it
+#: (never stored): a hand-over that runs the new agent right after the last
+#: one spoke, with no word of the user's since. Models that take no prefill
+#: refuse a conversation that does not end with the user.
+HANDOFF_CUE = "(The conversation is yours now: answer the user.)"
+
 # Attached media the model is told about, by canonical block type: the label
 # prefix, the note's wording, and what "shown" means for it. A video is never
 # played — its poster (first frame) is what a vision model sees, and the note
