@@ -24,6 +24,7 @@ from luna_core.models.user import User
 from luna_core.schemas.auth import (
     AppleNotification,
     AppleSignInRequest,
+    ChangeEmailRequest,
     ChangePasswordRequest,
     ForgotPasswordRequest,
     GoogleSignInRequest,
@@ -36,6 +37,8 @@ from luna_core.schemas.auth import (
     VerifyEmailRequest,
 )
 from luna_core.schemas.user import UserRead
+from luna_core.services import password as passwords
+from luna_core.services import social_auth
 from luna_core.services.auth import (
     IssuedTokens,
     authenticate_user,
@@ -44,8 +47,7 @@ from luna_core.services.auth import (
     revoke_refresh_token,
     rotate_refresh_token,
 )
-from luna_core.services import password as passwords
-from luna_core.services import social_auth
+from luna_core.services.email_change import change_unverified_email
 from luna_core.services.password import PasswordEmail, PasswordRefusal
 from luna_core.services.verification import (
     CodeCheck,
@@ -362,6 +364,35 @@ async def resend_verification(
 
     await _dispatch_verification_email(request, db, background, current_user)
     return MessageResponse(message="Verification email sent")
+
+
+@router.post("/change-email", response_model=UserRead)
+async def change_email(
+    payload: ChangeEmailRequest,
+    request: Request,
+    background: BackgroundTasks,
+    db: DBSession,
+    redis: RedisClient,
+    current_user: CurrentUserAllowUnverified,
+) -> UserRead:
+    """An account that never verified its address replaces it, and the code
+    goes to the new one: the way out for a mistyped address or one whose mail
+    never arrives."""
+    # Every change mails a code, so it shares the resend button's budget.
+    rate = await check_rate_limit(
+        redis, f"rl:verify-resend:{current_user.id}", limit=4, window_seconds=600
+    )
+    if not rate.allowed:
+        raise _too_many_requests(rate.retry_after)
+
+    refusal = await change_unverified_email(db, current_user, payload.email)
+    if refusal is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": refusal, "message": "The email cannot be changed"},
+        )
+    await _dispatch_verification_email(request, db, background, current_user)
+    return UserRead.model_validate(current_user)
 
 
 # --- forgetting and changing the password ------------------------------------

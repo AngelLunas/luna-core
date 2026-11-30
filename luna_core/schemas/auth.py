@@ -52,6 +52,11 @@ class VerifyEmailRequest(BaseModel):
     code: str = Field(min_length=4, max_length=12)
 
 
+class ChangeEmailRequest(BaseModel):
+    # The address that replaces the one a still unverified account signed up with.
+    email: EmailStr
+
+
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
