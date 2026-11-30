@@ -68,6 +68,11 @@ class RunEventType(str, enum.Enum):
     # compaction block plus its message id and sequence — never the summary.
     compaction_started = "compaction_started"
     compaction_completed = "compaction_completed"
+    # A turn of the conversation ended: its lock was released (pub/sub only).
+    # A client whose turn request died without an answer (the connection cut
+    # under it while the server ran on) waits for this instead of the
+    # response. Payload: ``{conversation_id}``.
+    turn_ended = "turn_ended"
     tool_called = "tool_called"
     tool_result = "tool_result"
     human_checkpoint = "human_checkpoint"

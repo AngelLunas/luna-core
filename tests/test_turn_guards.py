@@ -6,21 +6,26 @@ and the side call that titles it.
   message back to fix.
 - Two turns over the same conversation both paid a full model call and
   interleaved their messages; the second is now refused while the first runs.
+- A turn's end is announced on its channel, so a client whose request died
+  under a turn still running learns when it is over.
 - The title came from the answering agent's own model (a large one, for some
   agents) and its usage was ledgered under a random scope nobody could
   attribute; it now runs on the provider's fast model, under the conversation.
 """
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
 from fastapi import HTTPException
 
 from luna_core.core.config import settings
+from luna_core.engine.emitter import max_seq_key, run_event_channel
+from luna_core.models.event import RunEventType
 from luna_core.routers.conversations import _check_turn_size, _turn_in_progress
 from luna_core.services import auto_title
-from luna_core.services.turn_lock import conversation_turn, turn_lock_key
+from luna_core.services.turn_lock import conversation_turn, turn_lock_key, turn_running
 
 
 def test_a_message_over_the_cap_is_refused_with_its_figures():
@@ -49,11 +54,13 @@ def test_a_busy_conversation_refuses_with_a_code():
 class _Redis:
     def __init__(self):
         self.store: dict[str, str] = {}
+        self.published: list[tuple[str, dict]] = []
+        self.publish_error: Exception | None = None
 
     async def set(self, key, value, *, nx=False, ex=None):
         if nx and key in self.store:
             return None
-        self.store[key] = value
+        self.store[key] = str(value)
         return True
 
     async def get(self, key):
@@ -62,6 +69,14 @@ class _Redis:
 
     async def delete(self, key):
         self.store.pop(key, None)
+
+    async def exists(self, key):
+        return int(key in self.store)
+
+    async def publish(self, channel, message):
+        if self.publish_error is not None:
+            raise self.publish_error
+        self.published.append((channel, json.loads(message)))
 
 
 @pytest.mark.asyncio
@@ -90,6 +105,55 @@ async def test_a_lock_taken_over_after_expiry_is_not_released_by_the_old_holder(
         assert held
         redis.store[turn_lock_key(conversation)] = "someone-else"  # expired, retaken
     assert redis.store[turn_lock_key(conversation)] == "someone-else"
+    # The turn holding the lock now is still running: its end is its own.
+    assert redis.published == []
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_turn_is_announced_after_its_last_delta():
+    redis = _Redis()
+    conversation = uuid.uuid4()
+    async with conversation_turn(redis, conversation, ttl_seconds=60) as held:
+        assert held
+        assert await turn_running(redis, conversation)
+        redis.store[max_seq_key(conversation)] = "41"  # the turn's deltas
+    assert not await turn_running(redis, conversation)
+    [(channel, frame)] = redis.published
+    assert channel == run_event_channel(conversation)
+    assert frame["event_type"] == RunEventType.turn_ended.value
+    assert frame["payload"] == {"conversation_id": str(conversation)}
+    assert frame["sequence"] == 42
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_fails_is_announced_too():
+    redis = _Redis()
+    conversation = uuid.uuid4()
+    with pytest.raises(RuntimeError):
+        async with conversation_turn(redis, conversation, ttl_seconds=60):
+            raise RuntimeError("provider down")
+    assert [f["event_type"] for _, f in redis.published] == [RunEventType.turn_ended.value]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_caller_announces_nothing():
+    redis = _Redis()
+    conversation = uuid.uuid4()
+    async with conversation_turn(redis, conversation, ttl_seconds=60):
+        async with conversation_turn(redis, conversation, ttl_seconds=60) as second:
+            assert not second
+        assert redis.published == []
+    assert len(redis.published) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_announcement_leaves_the_turn_as_it_ended():
+    redis = _Redis()
+    redis.publish_error = ConnectionError("redis gone")
+    conversation = uuid.uuid4()
+    async with conversation_turn(redis, conversation, ttl_seconds=60) as held:
+        assert held
+    assert not await turn_running(redis, conversation)
 
 
 class _Router:

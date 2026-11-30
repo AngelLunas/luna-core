@@ -125,3 +125,9 @@ class SendMessageResponse(BaseModel):
     status: Literal["completed", "awaiting_approval", "aborted"]
     output: str | dict | None = None
     pending: list[ToolApprovalRead] | None = None
+
+
+class ConversationTurnRead(BaseModel):
+    """Whether a turn of the conversation is running right now."""
+
+    running: bool

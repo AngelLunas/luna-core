@@ -54,6 +54,7 @@ from luna_core.schemas.conversation import (
     ConversationCreate,
     ConversationMessageRead,
     ConversationRead,
+    ConversationTurnRead,
     ConversationUpdate,
     SendMessageRequest,
     SendMessageResponse,
@@ -66,7 +67,7 @@ from luna_core.schemas.tool_approval import (
 from luna_core.models.event import RunEventType
 from luna_core.services.agent_routing import ROUTING_NODE, handoff_preamble
 from luna_core.services.auto_title import maybe_title_conversation
-from luna_core.services.turn_lock import conversation_turn
+from luna_core.services.turn_lock import conversation_turn, turn_running
 from luna_core.services.usage import usage_context
 from luna_core.services.flow import build_run_stream_snapshot
 from luna_core.services.conversation import (
@@ -543,6 +544,21 @@ async def abort_turn(
         abort_key(conversation_id), "1", ex=settings.run_abort_key_ttl_seconds
     )
     return {"status": "aborting"}
+
+
+@router.get("/{conversation_id}/turn", response_model=ConversationTurnRead)
+async def turn_state(
+    conversation_id: uuid.UUID,
+    db: DBSession,
+    redis: RedisClient,
+    user: CurrentUser,
+) -> ConversationTurnRead:
+    """Whether a turn of this conversation is running. A client whose turn
+    request died without an answer asks this: the turn may still be running
+    on the server (its reply streaming on ``/stream``, ``turn_ended`` when it
+    is over), or it never started, or it already ended."""
+    await _get_owned(db, conversation_id, user.id)
+    return ConversationTurnRead(running=await turn_running(redis, conversation_id))
 
 
 @router.get(
