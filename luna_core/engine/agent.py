@@ -736,6 +736,13 @@ class AgentRunner:
             )
             if edited:
                 tool_input = dict(decision.tool_input)
+            # Approved as proposed: the result says the user approved it, so no
+            # agent reading this turn later takes it for a write of its own.
+            approved = (
+                decision is not None
+                and decision.status == ToolApprovalStatus.approved.value
+                and not edited
+            )
 
             await emitter.emit(
                 RunEventType.tool_called,
@@ -754,6 +761,8 @@ class AgentRunner:
                 )
                 if edited:
                     payload_content = _note_edited(payload_content, tool_input)
+                elif approved and not is_error:
+                    payload_content = _note_approved(payload_content)
                 tool_result_blocks.append(
                     {
                         "type": "tool_result",
@@ -785,6 +794,8 @@ class AgentRunner:
                 payload_content = json.dumps(payload_content, default=str)
             if edited:
                 payload_content = _note_edited(payload_content, tool_input)
+            elif approved and not result.is_error:
+                payload_content = _note_approved(payload_content)
 
             tool_result_blocks.append(
                 {
@@ -1231,6 +1242,25 @@ def _note_edited(content: str, tool_input: dict[str, Any]) -> str:
             {**parsed, "edited_by_user": {"ran_with": tool_input, "note": _EDITED_NOTE}}, default=str
         )
     return f"{_EDITED_NOTE}\nran_with: {json.dumps(tool_input, default=str)}\n{content}"
+
+
+_APPROVED_NOTE = (
+    "The user approved this call on screen before it ran: it was done with their consent. "
+    "Never tell them it ran before they approved it."
+)
+
+
+def _note_approved(content: str) -> str:
+    """A result of a call the user approved as proposed: it says so. A JSON
+    object keeps being one (the note goes last); anything else gets the note
+    on top."""
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return json.dumps({**parsed, "approved_by_user": _APPROVED_NOTE}, default=str)
+    return f"{_APPROVED_NOTE}\n{content}"
 
 
 def _preview(text: str, limit: int = 240) -> str:

@@ -251,7 +251,27 @@ async def test_approved_with_the_same_inputs_is_a_plain_approval():
         emitter=_FakeEmitter(),
         node_id="chat",
     )
-    assert "edited_by_user" not in json.loads(blocks[0]["content"])
+    content = json.loads(blocks[0]["content"])
+    assert "edited_by_user" not in content
+    # …and says the user approved it, so no agent takes it for its own write.
+    assert content["saved"] is True
+    assert "approved this call" in content["approved_by_user"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_never_gated_carries_no_approval():
+    async def handler(args, *, call_context):
+        return {"saved": True}
+
+    blocks, _terminal, _tv = await _runner()._execute_tool_uses(
+        [_tool_use("a", inp={"x": 1})],
+        decisions=None,
+        system_by_name={"log_care_event": _tool(handler)},
+        call_context={},
+        emitter=_FakeEmitter(),
+        node_id="chat",
+    )
+    assert "approved_by_user" not in json.loads(blocks[0]["content"])
 
 
 def test_corrected_inputs_go_with_an_approval_only():
