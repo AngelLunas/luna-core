@@ -1,7 +1,8 @@
 """A tool call's input read against its schema, before anything acts on it.
 
 Models sometimes send a list or an object as JSON *text* — mostly when the
-value is large and nested. Text that parses is decoded in place; text that
+value is large and nested. Text that parses is decoded in place, and so is
+text whose only fault is a bare word where a string goes; text that still
 does not parse cannot run, and naming the field, the line and the column lets
 the model fix it in one more call.
 """
@@ -11,6 +12,56 @@ import json
 from typing import Any
 
 _KINDS: dict[str, type] = {"array": list, "object": dict}
+_LITERALS = ("true", "false", "null")
+
+
+def _quote_bare_words(text: str) -> str:
+    """The text with each bare word outside a string quoted — ``"type":
+    checkpoint`` → ``"type": "checkpoint"``. A bare word in JSON can only
+    have meant a string; ``true``, ``false``, ``null`` and numbers stay."""
+    out: list[str] = []
+    i, in_string, n = 0, False, len(text)
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "_-"):
+                j += 1
+            word = text[i:j]
+            out.append(word if word in _LITERALS else json.dumps(word))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _loads(text: str) -> Any:
+    """JSON text decoded; failing that, decoded once more with its bare words
+    quoted (a model writes an enum value without quotes now and then), and
+    the first error kept when even that does not parse."""
+    try:
+        return json.loads(text)
+    except ValueError as first:
+        try:
+            return json.loads(_quote_bare_words(text))
+        except ValueError:
+            raise first from None
 
 
 def _structured_kind(schema: dict[str, Any]) -> str | None:
@@ -25,7 +76,7 @@ def _walk(value: Any, schema: dict[str, Any], path: str, problems: list[str]) ->
     kind = _structured_kind(schema)
     if kind is not None and isinstance(value, str):
         try:
-            decoded = json.loads(value)
+            decoded = _loads(value)
         except ValueError as exc:
             where = (
                 f" (line {exc.lineno}, column {exc.colno}: {exc.msg})"

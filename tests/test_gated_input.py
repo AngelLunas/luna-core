@@ -55,8 +55,18 @@ def test_json_text_is_decoded_where_a_list_is_expected():
     assert read == {"crop": "Huerto", "phases": phases}
 
 
+def test_a_bare_word_where_a_string_goes_is_read_as_that_string():
+    """A planner sent `"type":checkpoint` twice on 2026-12-01 and spent a
+    retry each time: a bare word can only have meant the string."""
+    sent = '[{"name":"Plántula","entries":[{"title":"Abrigar: true, no es null","type":checkpoint,"day":3,"confirm":true}]}]'
+    read, problems = read_tool_input({"crop": "Huerto", "phases": sent}, PLAN_SCHEMA)
+    assert problems == []
+    entry = read["phases"][0]["entries"][0]
+    assert entry == {"title": "Abrigar: true, no es null", "type": "checkpoint", "day": 3, "confirm": True}
+
+
 def test_unreadable_text_is_named_with_line_and_column():
-    broken = '[{"name":"Plántula","entries":[{"title":"Abrigar","type":checkpoint}]}]'
+    broken = '[{"name":"Plántula","entries":[{"title":"Abrigar" "type":"checkpoint"}]}]'
     read, problems = read_tool_input({"crop": "Huerto", "phases": broken}, PLAN_SCHEMA)
     assert read["phases"] == broken  # left as sent
     assert len(problems) == 1
@@ -200,7 +210,7 @@ async def test_an_unreadable_proposal_goes_back_to_the_model(monkeypatch):
         [
             {"type": "text", "text": "Te dejo el plan."},
             _note_call("n1"),
-            _plan_call("p1", '[{"name":"Plántula","entries":[{"type":checkpoint}]}]'),
+            _plan_call("p1", '[{"name":"Plántula","entries":[{"type" "checkpoint"}]}]'),
         ],
         [{"type": "text", "text": "Te dejo el plan."}, _plan_call("p2", good)],
     ])
