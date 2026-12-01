@@ -72,6 +72,11 @@ class SystemTool:
     handler: SystemToolHandler
     scope: SystemToolScope
     terminal: bool = False
+    # A call that only keeps the books (a step marked, a lesson noted): it
+    # tells the user nothing and its result asks nothing back. When every
+    # call of a message that already says something is quiet and none failed,
+    # the turn ends with that message: the model's next pass only said it again.
+    quiet: bool = False
     # A call the user sees (a question on screen, a form) that must never reach
     # them without words: when the model calls it with no text of its own, it
     # is asked once for the message that goes with it, and this cue says what

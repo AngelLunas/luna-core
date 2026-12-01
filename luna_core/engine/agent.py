@@ -79,6 +79,25 @@ def _has_words(blocks: list[dict[str, Any]]) -> bool:
     return any(b.get("type") == "text" and (b.get("text") or "").strip() for b in blocks)
 
 
+def _ends_quietly(
+    blocks: list[dict[str, Any]],
+    tool_uses: list[dict[str, Any]],
+    system_by_name: dict[str, Any],
+    results: list[dict[str, Any]],
+) -> bool:
+    """Whether the turn is over once these calls ran: the message already
+    says something, every call in it is quiet (``SystemTool.quiet``) and none
+    came back an error. Another pass here wrote the same message twice."""
+    if not tool_uses or not _has_words(blocks):
+        return False
+    if any(b.get("type") == "tool_result" and b.get("is_error") for b in results):
+        return False
+    return all(
+        (tool := system_by_name.get(tu.get("name", ""))) is not None and getattr(tool, "quiet", False)
+        for tu in tool_uses
+    )
+
+
 @dataclass
 class SuspendedForApproval:
     """Returned by ``run``/``resume`` when a chat turn pauses awaiting human
@@ -504,6 +523,8 @@ class AgentRunner:
                 # injected the tool. We return the captured arguments so
                 # the caller (e.g. the iteration runtime) can act on them.
                 return terminal_value if isinstance(terminal_value, dict) else {}
+            if _ends_quietly(response_blocks, tool_uses, system_by_name, tool_result_blocks):
+                return await self._finalize_output(response_blocks, output_schema)
 
         raise AgentRunnerError(
             f"agent exceeded MAX_TOOL_ITERATIONS={MAX_TOOL_ITERATIONS}"
