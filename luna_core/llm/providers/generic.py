@@ -272,6 +272,10 @@ def _tools_to_responses(
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.input_schema or {"type": "object", "properties": {}},
+                # Responses defaults function tools to strict, which makes every
+                # field required: the model then fills each optional one with a
+                # stand-in (0, "", []) the tool reads as a value it was given.
+                "strict": False,
             }
         )
     return out

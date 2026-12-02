@@ -26,6 +26,7 @@ def test_tools_to_responses_builtin_first_then_functions():
         "name": "get_plant",
         "description": "d",
         "parameters": {"type": "object"},
+        "strict": False,
     }
 
 
@@ -265,3 +266,10 @@ def test_router_effort_maps_onto_openrouters_scale():
     assert _router_effort("max") == "high"
     assert _router_effort(NO_REASONING) == "low"
     assert _router_effort(None) is None
+
+
+def test_tools_to_responses_leaves_optional_fields_optional():
+    # strict (the Responses default) makes every field required, so the model
+    # sends a stand-in for each optional one.
+    out = _tools_to_responses([ToolDefinition(name="f", description="", input_schema={})], None)
+    assert out[0]["strict"] is False
