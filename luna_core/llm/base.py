@@ -61,6 +61,14 @@ class LLMRateLimitError(RuntimeError):
     """Provider returned 429 / rate-limited. Router may retry with backoff."""
 
 
+class LLMStreamStalled(RuntimeError):
+    """A stream that opened and then stopped answering: no event for longer
+    than a healthy turn ever goes quiet, or no end within the call's cap. A
+    server's keep-alive pings never reach the SDK's caller, so they hold the
+    read timeout off forever; this is what ends such a turn. The router tries
+    the turn once more, then hands it to the fallback."""
+
+
 class LLMRefusalError(RuntimeError):
     """The model declined the request on policy grounds (and any fallback the
     provider tried declined too). Not retried: the same request would be

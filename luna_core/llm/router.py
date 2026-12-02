@@ -32,6 +32,7 @@ from luna_core.llm.base import (
     AbortSignalError,
     BaseLLMProvider,
     LLMRateLimitError,
+    LLMStreamStalled,
     ToolDefinition,
 )
 from luna_core.llm.context import ContextPolicy
@@ -245,6 +246,7 @@ class LLMRouter:
         # (or a test double) keeps its signature.
         extra: dict[str, Any] = {"context_policy": context_policy} if context_policy else {}
         attempt = 0
+        stalls = 0
         last_exc: Exception | None = None
         while attempt <= self._max_retries:
             impl = await self.resolve_chat_provider(provider_id)
@@ -269,6 +271,14 @@ class LLMRouter:
                 )
             except AbortSignalError:
                 raise
+            except LLMStreamStalled as exc:
+                # Once more here — a stall is usually one stream's — and then
+                # the fallback: a provider that stalls twice is having a bad
+                # moment, and every try costs the user a whole idle wait.
+                stalls += 1
+                if stalls > 1:
+                    raise
+                logger.warning("provider %s stalled (%s); trying the turn once more", provider_id, exc)
             except LLMRateLimitError as exc:
                 last_exc = exc
                 attempt += 1

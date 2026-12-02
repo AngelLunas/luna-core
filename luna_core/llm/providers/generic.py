@@ -24,8 +24,10 @@ BAAI/bge-m3).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -42,6 +44,7 @@ from luna_core.llm.base import (
     NO_REASONING,
     AbortSignalError,
     LLMRateLimitError,
+    LLMStreamStalled,
     ToolDefinition,
     abort_key,
     delta_event_id,
@@ -58,6 +61,7 @@ from luna_core.llm.providers._turn import (
     compaction_text,
 )
 from luna_core.llm.context import ContextPolicy, compaction_block
+from luna_core.llm.tool_progress import ToolWriting
 from luna_core.models.event import AgentMessageRole, RunEventType
 from luna_core.services.usage import record_embedding_usage, record_usage, usage_scope
 
@@ -250,6 +254,38 @@ def _responses_builtins(builtin_tools: list[str] | None) -> list[str]:
 
 # Builtins that resolve "today" and local results against a location.
 _LOCATED_BUILTINS = frozenset({"web_search", "web_search_preview"})
+
+
+async def _watched(stream: Any, *, idle_s: float | None = None, total_s: float | None = None) -> Any:
+    """``stream``'s events, ended with ``LLMStreamStalled`` when none comes for
+    ``idle_s`` or the stream runs past ``total_s``. A server's keep-alive pings
+    are swallowed by the SDK and never come out as events, so they cannot hold
+    this off — they do hold off the SDK's own read timeout, forever."""
+    idle_s = settings.llm_stream_idle_seconds if idle_s is None else idle_s
+    total_s = settings.llm_call_max_seconds if total_s is None else total_s
+    events = stream.__aiter__()
+    started = time.monotonic()
+    while True:
+        left = total_s - (time.monotonic() - started)
+        wait = min(idle_s, left)
+        try:
+            if wait <= 0:
+                raise TimeoutError
+            event = await asyncio.wait_for(events.__anext__(), timeout=wait)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 — the stall is what matters
+                    pass
+            quiet = "no end" if left <= idle_s else "no event"
+            raise LLMStreamStalled(
+                f"stream stalled: {quiet} after {time.monotonic() - started:.0f}s"
+            ) from None
+        yield event
 
 
 def _tools_to_responses(
@@ -751,7 +787,7 @@ class GenericProvider(StreamingTurnProvider):
             raise LLMRateLimitError(str(exc)) from exc
 
         try:
-            async for chunk in stream:
+            async for chunk in _watched(stream):
                 # Usage rides the final chunk (empty choices); capture before
                 # the choices guard skips it.
                 chunk_usage = getattr(chunk, "usage", None)
@@ -920,6 +956,17 @@ class GenericProvider(StreamingTurnProvider):
             standard = {k: v for k, v in request.items() if k != "service_tier"}
             return await self._chat_client.chat.completions.create(**standard)
 
+    async def _tool_writing(
+        self, redis: Redis, run_id: uuid.UUID, node_id: str, message_id: uuid.UUID,
+        seq_key: str, seq_base: int, payload: dict[str, Any],
+    ) -> None:
+        """A client tool call being written (see ``llm.tool_progress``)."""
+        seq = await self._next_delta_sequence(redis, seq_key, seq_base)
+        await publish_run_event(
+            redis, run_id, RunEventType.tool_writing, node_id,
+            {"message_id": str(message_id), **payload}, seq,
+        )
+
     async def _complete_via_responses(
         self,
         *,
@@ -954,6 +1001,8 @@ class GenericProvider(StreamingTurnProvider):
         text_chunk_index = 0
         thinking_chunk_index = 0
         final_response: Any = None
+        writing = ToolWriting()
+        call_index: dict[str, int] = {}
 
         image_urls = await self._resolve_image_urls(messages, image_resolver)
         request: dict[str, Any] = {
@@ -968,7 +1017,10 @@ class GenericProvider(StreamingTurnProvider):
             request["tool_choice"] = "auto"
         effort = _openai_effort(request["model"], reasoning_effort)
         if effort:
-            request["reasoning"] = {"effort": effort}
+            # The summary streams while the model thinks: what the screen
+            # shows meanwhile, and the events that tell a long think from a
+            # stalled stream.
+            request["reasoning"] = {"effort": effort, "summary": "auto"}
         elif self._via_openrouter() and _router_effort(reasoning_effort):
             request["reasoning"] = {"effort": _router_effort(reasoning_effort)}
 
@@ -990,7 +1042,7 @@ class GenericProvider(StreamingTurnProvider):
         await self._write_inflight_meta(redis, run_id, node_id, message_id, delta_seq_base)
 
         try:
-            async for ev in stream:
+            async for ev in _watched(stream):
                 if await redis.exists(a_key):
                     await self._save_partial_blocks(
                         text_parts, thinking_parts, run_id, node_id, redis,
@@ -1000,6 +1052,13 @@ class GenericProvider(StreamingTurnProvider):
                 etype = getattr(ev, "type", "")
                 if etype == "response.completed":
                     final_response = ev.response
+                elif etype in ("response.failed", "response.incomplete"):
+                    # The server gave up on the turn: never an empty answer
+                    # (a planner reads it as «no plan»), a failure the router
+                    # tries again and then hands to the fallback.
+                    r = getattr(ev, "response", None)
+                    why = getattr(r, "error", None) or getattr(r, "incomplete_details", None)
+                    raise LLMStreamStalled(f"stream ended {getattr(r, 'status', etype)}: {why}")
                 elif etype == "response.output_text.delta":
                     delta = getattr(ev, "delta", "") or ""
                     if not delta:
@@ -1042,6 +1101,26 @@ class GenericProvider(StreamingTurnProvider):
                         ),
                     )
                     thinking_chunk_index += 1
+                elif etype == "response.output_item.added" and getattr(ev.item, "type", "") == "function_call":
+                    # A tool call being written: announced now, its input read
+                    # as it streams (llm.tool_progress) — a whole plan takes a
+                    # while, and the screen shows the phase it is on.
+                    index = getattr(ev, "output_index", len(call_index))
+                    call_index[getattr(ev.item, "id", "") or str(index)] = index
+                    await self._tool_writing(
+                        redis, run_id, node_id, message_id, delta_seq_redis_key, delta_seq_base,
+                        writing.start(
+                            index, getattr(ev.item, "call_id", None) or getattr(ev.item, "id", None) or "",
+                            getattr(ev.item, "name", ""),
+                        ),
+                    )
+                elif etype == "response.function_call_arguments.delta":
+                    index = call_index.get(getattr(ev, "item_id", ""), getattr(ev, "output_index", -1))
+                    payload = writing.feed(index, getattr(ev, "delta", "") or "")
+                    if payload:
+                        await self._tool_writing(
+                            redis, run_id, node_id, message_id, delta_seq_redis_key, delta_seq_base, payload,
+                        )
                 elif etype.startswith("response.web_search_call."):
                     # Live "searching the web…" signal (in_progress/searching/
                     # completed). Pub/sub-only, sequenced like the deltas.
@@ -1089,19 +1168,15 @@ class GenericProvider(StreamingTurnProvider):
             )
             raise
 
+        if final_response is None:
+            # Closed with no end: whatever streamed is not the turn.
+            await self._save_partial_blocks(
+                text_parts, thinking_parts, run_id, node_id, redis, message_id, build_io
+            )
+            raise LLMStreamStalled("stream closed without completing the response")
         # Final blocks from the authoritative completed response (exact citations
-        # + function calls); fall back to streamed text if it's somehow absent.
-        if final_response is not None:
-            blocks, thinking = _responses_output_to_blocks(final_response)
-        else:
-            blocks = []
-            joined_thinking = "".join(thinking_parts).strip() or None
-            if joined_thinking:
-                blocks.append({"type": "thinking", "thinking": joined_thinking})
-            joined_text = "".join(text_parts)
-            if joined_text:
-                blocks.append({"type": "text", "text": joined_text})
-            thinking = joined_thinking
+        # + function calls).
+        blocks, thinking = _responses_output_to_blocks(final_response)
 
         async with self._session_factory() as db:
             emitter = build_io(db)

@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     llm_rate_limit_rpm: int = 60
     llm_rate_limit_window_seconds: int = 60
     llm_max_retries: int = 3
+    # A streaming turn that goes this long without one event is stalled (a
+    # healthy one streams its reasoning summary, text or tool input every few
+    # seconds), and none runs past the cap: see LLMStreamStalled.
+    llm_stream_idle_seconds: float = 60.0
+    llm_call_max_seconds: float = 480.0
     # Where a provider's calls go when it fails one for good (retries spent,
     # or an error a retry won't fix): a JSON object from a provider's name to
     # the fallback provider's name and what to prepend to the model id there,
