@@ -104,6 +104,24 @@ def handoff_preamble(agent: Any) -> str:
     )
 
 
+def handoff_note(agent: Any, *, again: bool = False) -> str:
+    """The last message of a continuation turn's input, for models that read
+    a system-prompt preamble as background: an OpenAI model handed a history
+    that ends with the previous agent's own reply took it as a finished turn
+    and answered nothing. Never stored; the grower never sees it. ``again``
+    is the retry after a turn that said nothing."""
+    role = getattr(agent, "role", None)
+    who = f"{agent.name} ({role})" if role else str(agent.name)
+    first = ("[From the app, not from the grower] Your previous attempt wrote nothing. "
+             if again else "[From the app, not from the grower] ")
+    return (
+        f"{first}The conversation was just handed to you ({who}). Write your "
+        "message to the grower now, in your own voice: continue their pending "
+        "request above — if it is clear, act on it in this message, with the tools "
+        "it needs; if it is not, ask. Do not answer or mention this note."
+    )
+
+
 def make_transfer_tool(
     *,
     cards: Sequence[AgentCard],

@@ -65,7 +65,7 @@ from luna_core.schemas.tool_approval import (
     ToolApprovalRead,
 )
 from luna_core.models.event import RunEventType
-from luna_core.services.agent_routing import ROUTING_NODE, handoff_preamble
+from luna_core.services.agent_routing import ROUTING_NODE, handoff_note, handoff_preamble
 from luna_core.services.auto_title import maybe_title_conversation
 from luna_core.services.turn_lock import conversation_turn, turn_running
 from luna_core.services.usage import usage_context
@@ -953,6 +953,8 @@ async def _follow_handoffs(
         system_prompt = (
             f"{system_prompt}\n\n{preamble}" if system_prompt else preamble
         )
+        nudged = await _reads_preamble_as_background(db, next_agent)
+        since = await _last_sequence(db, conversation.id) if nudged else None
         try:
             next_result = await runner.send(
                 agent=next_agent,
@@ -966,7 +968,30 @@ async def _follow_handoffs(
                     request, db, conversation, next_agent, user_id
                 ),
                 context_policy=await _context_policy(request, db, next_agent),
+                **({"trailing_note": handoff_note(next_agent)} if nudged else {}),
             )
+            # A continuation that wrote nothing and called nothing leaves the
+            # grower looking at the previous agent's goodbye: once more.
+            if (nudged and not isinstance(next_result, SuspendedForApproval)
+                    and await _said_nothing(db, conversation.id, since)):
+                logger.warning(
+                    "handoff hop to %s said nothing in conversation %s; retrying once",
+                    next_agent.name, conversation.id,
+                )
+                next_result = await runner.send(
+                    agent=next_agent,
+                    conversation_id=conversation.id,
+                    new_message=None,
+                    db=db,
+                    redis=redis,
+                    system_prompt=system_prompt,
+                    extra_call_context=await _call_context(request, db, user_id),
+                    image_resolver=await _image_resolver(
+                        request, db, conversation, next_agent, user_id
+                    ),
+                    context_policy=await _context_policy(request, db, next_agent),
+                    trailing_note=handoff_note(next_agent, again=True),
+                )
         except Exception:  # noqa: BLE001 — the turn before it is saved; a failed hop is not a failed send
             # The user's message and the last agent's reply are already in the
             # conversation, and the new agent holds it for the next message:
@@ -980,6 +1005,68 @@ async def _follow_handoffs(
         agent, result = next_agent, next_result
         hops += 1
     return agent, result
+
+
+# Provider kinds whose models act on the handoff preamble in the system
+# prompt alone (Claude does); any other gets the note as the input's last
+# message too.
+_PREAMBLE_ENOUGH = frozenset({"anthropic", "claude_cli"})
+
+
+async def _reads_preamble_as_background(db: AsyncSession | None, agent: Agent) -> bool:
+    """Whether this agent's model needs the handoff note as a message: an
+    OpenAI-compatible one does. False when it cannot be told (no session, no
+    provider) — the continuation then runs as it always has."""
+    provider_id = getattr(agent, "llm_provider_id", None)
+    if db is None or provider_id is None:
+        return False
+    try:
+        from luna_core.models.llm_provider import LLMProvider
+
+        kind = await db.scalar(select(LLMProvider.kind).where(LLMProvider.id == provider_id))
+    except Exception:  # noqa: BLE001 — a lookup that fails changes nothing
+        logger.warning("could not read the provider kind of %s", getattr(agent, "name", "?"), exc_info=True)
+        return False
+    return kind is not None and kind not in _PREAMBLE_ENOUGH
+
+
+async def _last_sequence(db: AsyncSession | None, conversation_id: uuid.UUID) -> int | None:
+    if db is None:
+        return None
+    from sqlalchemy import func
+
+    from luna_core.models.conversation import ConversationMessage
+
+    return await db.scalar(
+        select(func.max(ConversationMessage.sequence)).where(
+            ConversationMessage.conversation_id == conversation_id
+        )
+    )
+
+
+async def _said_nothing(db: AsyncSession | None, conversation_id: uuid.UUID, since: int | None) -> bool:
+    """Whether the assistant messages stored after ``since`` hold no words and
+    no tool call — a turn that ended in silence."""
+    if db is None or since is None:
+        return False
+    from luna_core.models.conversation import ConversationMessage, ConversationMessageRole
+
+    rows = (await db.execute(
+        select(ConversationMessage.content).where(
+            ConversationMessage.conversation_id == conversation_id,
+            ConversationMessage.sequence > since,
+            ConversationMessage.role == ConversationMessageRole.assistant,
+        )
+    )).scalars().all()
+    for content in rows:
+        for block in content if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                return False
+            if block.get("type") == "text" and str(block.get("text") or "").strip():
+                return False
+    return True
 
 
 async def _emit_routing_decided(

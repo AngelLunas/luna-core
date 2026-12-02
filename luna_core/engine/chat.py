@@ -275,6 +275,7 @@ class ChatRunner:
         attachments: list[dict[str, Any]] | None = None,
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
+        trailing_note: str | None = None,
     ) -> dict[str, Any] | str | SuspendedForApproval:
         """Run one assistant turn: stream deltas + lifecycle events on the
         conversation's channel, persist the turn as ``ConversationMessage``
@@ -288,6 +289,9 @@ class ChatRunner:
         agent answer after a handoff. If the turn calls a tool the agent marks
         ``requires_approval``, the turn suspends and returns
         ``SuspendedForApproval`` — resume via :meth:`resume`.
+
+        ``trailing_note`` (continuation only) rides as the last message of
+        the input and is never stored.
 
         ``context_policy`` bounds what the model is sent (see
         ``luna_core.llm.context``). When the last call of the conversation
@@ -305,6 +309,10 @@ class ChatRunner:
                 policy=context_policy,
             )
         history = [_canonical(row) for row in rows]
+        if trailing_note and new_message is None and not attachments:
+            # Sent as the input's last message and never stored: a nudge for
+            # the continuation turn (see routers.conversations._follow_handoffs).
+            history.append({"role": "user", "content": [{"type": "text", "text": trailing_note}]})
         return await self._runner.run(
             agent=agent,
             history=history,

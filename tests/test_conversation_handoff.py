@@ -138,6 +138,93 @@ async def test_hop_appends_handoff_preamble_to_system_prompt():
 
 
 @pytest.mark.asyncio
+async def test_an_openai_agent_gets_the_note_as_the_last_message_and_claude_does_not(monkeypatch):
+    """2026-12-02: gpt-5.6-luna, handed a history that ended with the
+    onboarding's own goodbye, answered nothing in 3 of 8 handoffs."""
+    from luna_core.routers import conversations
+
+    orch, mentor, doctor = _Agent("onboarding"), _Agent("mentor"), _Agent("doctor")
+    openai = {mentor.id}
+
+    async def background(_db, agent):
+        return agent.id in openai
+
+    async def last(_db, _cid):
+        return 10
+
+    async def silent(_db, _cid, _since):
+        return False
+
+    monkeypatch.setattr(conversations, "_reads_preamble_as_background", background)
+    monkeypatch.setattr(conversations, "_last_sequence", last)
+    monkeypatch.setattr(conversations, "_said_nothing", silent)
+    for target, wants_note in ((mentor, True), (doctor, False)):
+        seq = [target, target]
+        notes: list = []
+
+        async def send(**kw):
+            notes.append(kw.get("trailing_note"))
+            return "answer"
+
+        async def resolver(_db, _convo):
+            return seq.pop(0)
+
+        request = _request(SimpleNamespace(send=send), resolver)
+        await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x")
+        assert len(notes) == 1
+        if wants_note:
+            assert notes[0].startswith("[From the app, not from the grower]")
+            assert "Write your message to the grower now" in notes[0]
+        else:
+            assert notes[0] is None
+
+
+@pytest.mark.asyncio
+async def test_a_silent_continuation_is_tried_once_more(monkeypatch):
+    from luna_core.routers import conversations
+
+    orch, mentor = _Agent("onboarding"), _Agent("mentor")
+    seq = [mentor, mentor]
+    notes: list = []
+    silent = [True, True]  # silent both times: one retry, never a loop
+
+    async def background(_db, _agent):
+        return True
+
+    async def last(_db, _cid):
+        return 10
+
+    async def said_nothing(_db, _cid, _since):
+        return silent.pop(0) if silent else False
+
+    async def send(**kw):
+        notes.append(kw.get("trailing_note"))
+        return ""
+
+    async def resolver(_db, _convo):
+        return seq.pop(0)
+
+    monkeypatch.setattr(conversations, "_reads_preamble_as_background", background)
+    monkeypatch.setattr(conversations, "_last_sequence", last)
+    monkeypatch.setattr(conversations, "_said_nothing", said_nothing)
+    request = _request(SimpleNamespace(send=send), resolver)
+    agent, _ = await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x")
+    assert agent is mentor
+    assert len(notes) == 2
+    assert "Your previous attempt wrote nothing" in notes[1]
+
+
+def test_the_note_is_never_stored_and_rides_last():
+    """The runner appends it to the input only, after the stored history."""
+    import inspect
+
+    from luna_core.engine.chat import ChatRunner
+
+    src = inspect.getsource(ChatRunner.send)
+    assert "history.append" in src and "save_message" not in src
+
+
+@pytest.mark.asyncio
 async def test_routing_aware_resolver_receives_query_kwarg():
     # A resolver declaring (query, io) gets the turn's user text — the seam a
     # cold-start classifier hangs off. Legacy 2-arg resolvers (tests above)
