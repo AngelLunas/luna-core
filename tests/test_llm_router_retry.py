@@ -203,3 +203,81 @@ async def test_fast_model_asks_the_provider_when_the_kind_has_none():
     router.resolve_chat_provider = _resolve  # type: ignore[assignment]
     assert await router.fast_model("cli") == "haiku"  # type: ignore[arg-type]
     assert await router.fast_model("api") == "listed-fast-model"  # type: ignore[arg-type]
+
+
+# --- fallback provider ------------------------------------------------------
+class _ModelRecorder(_FakeProvider):
+    def __init__(self, script: list) -> None:
+        super().__init__(script)
+        self.models: list[str] = []
+
+    async def complete(self, **kwargs):
+        self.models.append(kwargs["model"])
+        return await super().complete(**kwargs)
+
+
+def _router_with_fallback(primary, backup, *, prefix: str = "openai/", max_retries: int = 1):
+    r = _router(primary, max_retries=max_retries)
+    primary_id, backup_id = uuid.uuid4(), uuid.uuid4()
+    by_id = {primary_id: primary, backup_id: backup}
+
+    async def _resolve(pid):
+        return by_id[pid]
+
+    async def _fallback(pid):
+        return (backup_id, prefix) if pid == primary_id else None
+
+    r.resolve_chat_provider = _resolve  # type: ignore[assignment]
+    r._fallback = _fallback  # type: ignore[assignment]
+    return r, primary_id
+
+
+async def _call_on(router: LLMRouter, provider_id):
+    return await router.complete(
+        provider_id=provider_id, messages=[], system="", tools=[], temperature=0.0,
+        model="gpt-5.6-luna", output_schema=None, run_id=uuid.uuid4(), node_id="n",
+    )
+
+
+@pytest.mark.asyncio
+async def test_retries_spent_hand_the_turn_to_the_fallback_with_its_model_prefix():
+    bare = APIError("Rate limit reached", request=_req(), body=None)
+    primary = _ModelRecorder([bare, bare])
+    backup = _ModelRecorder([None])
+    router, pid = _router_with_fallback(primary, backup)
+    assert await _call_on(router, pid) == [{"type": "text", "text": "ok"}]
+    assert primary.calls == 2 and backup.models == ["openai/gpt-5.6-luna"]
+
+
+@pytest.mark.asyncio
+async def test_a_client_error_also_goes_to_the_fallback():
+    bad = BadRequestError("tools with reasoning_effort", response=_resp(400), body=None)
+    primary, backup = _ModelRecorder([bad]), _ModelRecorder([None])
+    router, pid = _router_with_fallback(primary, backup)
+    assert await _call_on(router, pid) == [{"type": "text", "text": "ok"}]
+    assert primary.calls == 1 and backup.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_an_abort_is_never_handed_to_the_fallback():
+    from luna_core.llm.base import AbortSignalError
+
+    primary, backup = _ModelRecorder([AbortSignalError(uuid.uuid4(), "n")]), _ModelRecorder([None])
+    router, pid = _router_with_fallback(primary, backup)
+    with pytest.raises(AbortSignalError):
+        await _call_on(router, pid)
+    assert backup.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_without_a_fallback_the_error_reaches_the_caller():
+    bad = BadRequestError("nope", response=_resp(400), body=None)
+    prov = _ModelRecorder([bad])
+    router = _router(prov)
+
+    async def _none(_pid):
+        return None
+
+    router._fallback = _none  # type: ignore[assignment]
+    with pytest.raises(BadRequestError):
+        await _call(router)

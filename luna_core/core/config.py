@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     llm_rate_limit_rpm: int = 60
     llm_rate_limit_window_seconds: int = 60
     llm_max_retries: int = 3
+    # Where a provider's calls go when it fails one for good (retries spent,
+    # or an error a retry won't fix): a JSON object from a provider's name to
+    # the fallback provider's name and what to prepend to the model id there,
+    # e.g. {"openai": {"provider": "openrouter", "model_prefix": "openai/"}}.
+    # Empty: no fallback, the error reaches the caller as before.
+    llm_fallbacks: str = ""
     llm_retry_base_delay_seconds: float = 1.0
 
     # OpenAI flex processing: about half the price, slower, sometimes busy.

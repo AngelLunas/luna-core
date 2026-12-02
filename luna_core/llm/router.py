@@ -11,6 +11,7 @@ Aborts are NEVER retried — they propagate as-is.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import uuid
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import anthropic
 import openai
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from luna_core.core.config import settings
@@ -154,6 +156,73 @@ class LLMRouter:
         )
 
     async def complete(
+        self,
+        *,
+        provider_id: uuid.UUID,
+        messages: list[dict[str, Any]],
+        system: str,
+        tools: list[ToolDefinition],
+        temperature: float,
+        model: str,
+        output_schema: dict[str, Any] | None,
+        run_id: uuid.UUID,
+        node_id: str,
+        make_io: IOFactory | None = None,
+        image_resolver: Callable[[str], Any] | None = None,
+        builtin_tools: list[str] | None = None,
+        timezone: str | None = None,
+        reasoning_effort: str | None = None,
+        context_policy: ContextPolicy | None = None,
+    ) -> list[dict[str, Any]]:
+        """One turn on ``provider_id``, with its retries; when it still fails and
+        ``settings.llm_fallbacks`` names a fallback for that provider, the same
+        turn once more on the fallback, its model id prefixed as configured.
+        An abort is never handed over. A failure after text already streamed
+        leaves that partial message saved beside the fallback's full answer."""
+        kwargs: dict[str, Any] = dict(
+            messages=messages, system=system, tools=tools, temperature=temperature,
+            output_schema=output_schema, run_id=run_id, node_id=node_id, make_io=make_io,
+            image_resolver=image_resolver, builtin_tools=builtin_tools, timezone=timezone,
+            reasoning_effort=reasoning_effort, context_policy=context_policy,
+        )
+        try:
+            return await self._complete_on(provider_id=provider_id, model=model, **kwargs)
+        except AbortSignalError:
+            raise
+        except Exception as exc:
+            fallback = await self._fallback(provider_id)
+            if fallback is None:
+                raise
+            fallback_id, prefix = fallback
+            logger.warning(
+                "provider %s failed the turn (%s: %s); handing it to fallback %s",
+                provider_id, type(exc).__name__, str(exc)[:300], fallback_id,
+            )
+            return await self._complete_on(provider_id=fallback_id, model=f"{prefix}{model}", **kwargs)
+
+    async def _fallback(self, provider_id: uuid.UUID) -> tuple[uuid.UUID, str] | None:
+        """The active fallback provider configured for ``provider_id``'s row, and
+        the prefix its model ids take; None when there is none."""
+        if not settings.llm_fallbacks:
+            return None
+        try:
+            table = json.loads(settings.llm_fallbacks)
+        except ValueError:
+            logger.warning("llm_fallbacks is not valid JSON; no fallback")
+            return None
+        async with self._session_factory() as db:
+            row = await db.get(LLMProvider, provider_id)
+            entry = table.get(row.name) if row is not None else None
+            if not entry or not entry.get("provider"):
+                return None
+            target = (await db.execute(
+                select(LLMProvider).where(LLMProvider.name == entry["provider"], LLMProvider.is_active.is_(True))
+            )).scalars().first()
+        if target is None or target.id == provider_id:
+            return None
+        return target.id, entry.get("model_prefix", "")
+
+    async def _complete_on(
         self,
         *,
         provider_id: uuid.UUID,

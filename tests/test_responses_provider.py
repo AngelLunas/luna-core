@@ -243,3 +243,25 @@ def test_openai_effort_only_for_reasoning_models_and_capped_at_high():
     assert _openai_effort("gpt-4.1", "high") is None
     assert _openai_effort("gpt-5.4", None) is None
     assert _openai_effort("gpt-5.4", "none") == "low"
+
+
+def test_function_tools_with_an_effort_on_a_reasoning_model_need_responses():
+    from luna_core.llm.base import ToolDefinition
+    from luna_core.llm.providers.generic import _needs_responses
+
+    tool = [ToolDefinition(name="t", description="d", input_schema={"type": "object", "properties": {}})]
+    assert _needs_responses("gpt-5.6-luna", tool, None, "medium")
+    assert not _needs_responses("gpt-5.6-luna", [], None, "medium")  # no tools: chat completions take it
+    assert not _needs_responses("gpt-5.6-luna", tool, None, None)  # no effort sent
+    assert not _needs_responses("openai/gpt-5.6-luna", tool, None, "medium")  # behind OpenRouter
+    assert _needs_responses("anything", [], ["web_search"], None)  # built-ins only run there
+
+
+def test_router_effort_maps_onto_openrouters_scale():
+    from luna_core.llm.base import NO_REASONING
+    from luna_core.llm.providers.generic import _router_effort
+
+    assert _router_effort("medium") == "medium"
+    assert _router_effort("max") == "high"
+    assert _router_effort(NO_REASONING) == "low"
+    assert _router_effort(None) is None

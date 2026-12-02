@@ -552,6 +552,26 @@ def _openai_effort(model: str | None, effort: str | None) -> str | None:
     return "high" if effort in ("xhigh", "max") else effort
 
 
+def _router_effort(effort: str | None) -> str | None:
+    """The agent's reasoning effort for OpenRouter's unified ``reasoning``
+    field, which every reasoning model behind it takes; None to send nothing."""
+    if not effort:
+        return None
+    if effort == NO_REASONING:
+        return "low"
+    return "high" if effort in ("xhigh", "max") else effort
+
+
+def _needs_responses(
+    model: str | None, tools: list[ToolDefinition] | None, builtin_tools: list[str] | None,
+    reasoning_effort: str | None,
+) -> bool:
+    """Whether a turn must go through the Responses API: built-in tools run
+    only there, and OpenAI's reasoning models refuse function tools together
+    with a reasoning effort on chat completions."""
+    return bool(builtin_tools) or bool(tools and _openai_effort(model, reasoning_effort))
+
+
 class GenericProvider(StreamingTurnProvider):
     """OpenAI-compatible chat + embeddings provider.
 
@@ -592,6 +612,9 @@ class GenericProvider(StreamingTurnProvider):
         self._embedding_model = embedding_model or settings.embedding_model
 
     # ------------------------------------------------------------------ chat
+    def _via_openrouter(self) -> bool:
+        return "openrouter.ai" in str(getattr(self._chat_client, "base_url", ""))
+
     async def complete(
         self,
         messages: list[dict[str, Any]],
@@ -618,7 +641,7 @@ class GenericProvider(StreamingTurnProvider):
         # tools. Same canonical blocks out, so AgentRunner is unchanged. Builtins
         # this API doesn't offer are dropped; none left → plain chat-completions.
         builtin_tools = _responses_builtins(builtin_tools) or None
-        if builtin_tools:
+        if _needs_responses(model or self._default_model, tools, builtin_tools, reasoning_effort):
             return await self._complete_via_responses(
                 messages=messages,
                 system=system,
@@ -711,6 +734,8 @@ class GenericProvider(StreamingTurnProvider):
         effort = _openai_effort(resolved_model, reasoning_effort)
         if effort:
             request["reasoning_effort"] = effort
+        elif self._via_openrouter() and _router_effort(reasoning_effort):
+            request["extra_body"] = {"reasoning": {"effort": _router_effort(reasoning_effort)}}
 
         flex = _uses_flex(resolved_model)
         if flex:
@@ -903,7 +928,7 @@ class GenericProvider(StreamingTurnProvider):
         redis: Redis,
         make_io: IOFactory | None,
         image_resolver: ImageResolver | None,
-        builtin_tools: list[str],
+        builtin_tools: list[str] | None,
         timezone: str | None = None,
         reasoning_effort: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -940,6 +965,8 @@ class GenericProvider(StreamingTurnProvider):
         effort = _openai_effort(request["model"], reasoning_effort)
         if effort:
             request["reasoning"] = {"effort": effort}
+        elif self._via_openrouter() and _router_effort(reasoning_effort):
+            request["reasoning"] = {"effort": _router_effort(reasoning_effort)}
 
         try:
             stream = await self._chat_client.responses.create(**request)
