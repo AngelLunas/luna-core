@@ -27,7 +27,7 @@ from anthropic.types.beta import (
     BetaWebSearchToolResultBlock,
 )
 
-from luna_core.llm.base import LLMRateLimitError, LLMRefusalError, ToolDefinition
+from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT, LLMRateLimitError, LLMRefusalError, ToolDefinition
 from luna_core.llm.providers.anthropic import (
     EMPTY_TURN_CUE,
     OPENING_CUE,
@@ -325,6 +325,22 @@ async def test_streams_reasoning_and_text_and_returns_signed_blocks():
     assert io.saved == [{"content": blocks, "is_partial": False, "thinking": "pensando"}]
     assert RunEventType.agent_message_completed in io.events
     assert len(rows) == 1 and rows[0].model == "model-a"
+
+
+@pytest.mark.asyncio
+async def test_host_context_gets_a_cache_block_of_its_own():
+    # The host's context changes when the grower's profile does: behind its own
+    # breakpoint, the instructions before it stay cached when it changes.
+    client = _FakeClient([_FakeStream([], _final([_text_block("ok")]))])
+    await _complete(
+        _provider(client), _FakeRedis(), _CapturingIO(),
+        system=f"be brief{SYSTEM_CONTEXT_SPLIT}[PROFILE] first grow",
+    )
+
+    assert client.requests[0]["system"] == [
+        {"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "[PROFILE] first grow", "cache_control": {"type": "ephemeral"}},
+    ]
 
 
 @pytest.mark.asyncio

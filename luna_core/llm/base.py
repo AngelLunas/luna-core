@@ -80,6 +80,12 @@ REASONING_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 # off; a provider that cannot switch it off sends its lightest level instead.
 NO_REASONING = "none"
 
+# Where an agent's own instructions end and the host's context for the
+# conversation begins, in a system prompt. A provider that caches by prefix
+# cuts its cache there, so a context that changes between turns does not
+# rewrite the instructions and tools before it; the others read a paragraph break.
+SYSTEM_CONTEXT_SPLIT = "\n\n\u2063\n\n"
+
 
 class BaseLLMProvider(Protocol):
     async def complete(

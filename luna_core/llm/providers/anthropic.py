@@ -36,6 +36,7 @@ from redis.asyncio import Redis
 from luna_core.core.config import settings
 from luna_core.engine.emitter import EventEmitter, publish_run_event
 from luna_core.llm.base import (
+    SYSTEM_CONTEXT_SPLIT,
     NO_REASONING,
     REASONING_EFFORTS,
     AbortSignalError,
@@ -941,17 +942,22 @@ class AnthropicProvider(StreamingTurnProvider):
             # every call of a tool loop re-reads it at a fraction of the cost.
             "cache_control": {"type": "ephemeral"},
         }
+        # The agent's instructions and the tool index first, the host's context
+        # for the conversation after, each with a breakpoint of its own: the
+        # context changes when the grower's profile or method does, and only
+        # what follows it is written again. The automatic breakpoint sits on the
+        # last message, so a NEW conversation that shares tools + instructions
+        # still finds an entry to read.
+        stable, _, context = (system or "").partition(SYSTEM_CONTEXT_SPLIT)
         index = _deferred_index(tools)
         if index:
-            system = f"{system}\n\n{index}" if system else index
-        if system:
-            # A breakpoint of its own at the end of the system prompt: the
-            # automatic one sits on the last message, so a NEW conversation that
-            # shares tools + system (another batch of the same job) would find
-            # no entry to read and write the whole prefix again.
-            request["system"] = [
-                {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
-            ]
+            stable = f"{stable}\n\n{index}" if stable else index
+        blocks = [
+            {"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}
+            for text in (stable, context) if text
+        ]
+        if blocks:
+            request["system"] = blocks
         if wire_tools:
             request["tools"] = wire_tools
         if spec.adaptive_thinking and reasoning_effort != NO_REASONING:

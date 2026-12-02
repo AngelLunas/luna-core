@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT
 from luna_core.routers.conversations import (
     MAX_HANDOFF_HOPS,
     _augment_system_prompt,
@@ -191,7 +192,7 @@ async def test_augment_appends_provider_context():
     out = await _augment_system_prompt(
         _req_with_provider(provider), None, object(), _Ag("BASE"), "q"
     )
-    assert out == "BASE\n\nPAST CASES"
+    assert out == f"BASE{SYSTEM_CONTEXT_SPLIT}PAST CASES"
 
 
 @pytest.mark.asyncio
@@ -223,7 +224,7 @@ async def test_augment_consults_provider_when_query_is_none():
     out = await _augment_system_prompt(
         _req_with_provider(provider), None, object(), _Ag("BASE"), None
     )
-    assert out == "BASE\n\nCTX"
+    assert out == f"BASE{SYSTEM_CONTEXT_SPLIT}CTX"
     assert seen == [None]
 
 

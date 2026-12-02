@@ -44,7 +44,7 @@ from luna_core.core.config import settings
 from luna_core.core.security import decode_access_token
 from luna_core.engine.agent import SuspendedForApproval
 from luna_core.engine.chat import ChatRunner, ConversationIO
-from luna_core.llm.base import AbortSignalError, abort_key
+from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT, AbortSignalError, abort_key
 from luna_core.llm.context import ContextPolicy
 from luna_core.engine.websocket import WebSocketManager
 from luna_core.models.agent import Agent
@@ -875,7 +875,7 @@ async def _augment_system_prompt(
         extra = None
     if not extra:
         return base
-    return f"{base}\n\n{extra}" if base else extra
+    return f"{base}{SYSTEM_CONTEXT_SPLIT}{extra}" if base else extra
 
 
 async def _turn_context_block(

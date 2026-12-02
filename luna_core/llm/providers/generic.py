@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from luna_core.core.config import settings
 from luna_core.engine.emitter import EventEmitter, publish_run_event
 from luna_core.llm.base import (
+    SYSTEM_CONTEXT_SPLIT,
     NO_REASONING,
     AbortSignalError,
     LLMRateLimitError,
@@ -609,6 +610,7 @@ class GenericProvider(StreamingTurnProvider):
         reasoning_effort: str | None = None,
         context_policy: ContextPolicy | None = None,  # no such lever here
     ) -> list[dict[str, Any]]:
+        system = system.replace(SYSTEM_CONTEXT_SPLIT, "\n\n") if system else system
         # Chat-completions has nothing tied to local time; only the Responses
         # path (its web search) uses ``timezone``.
         # Agents with built-in tools (e.g. web_search) run on the Responses API,

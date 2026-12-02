@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from luna_core.core.config import settings
 from luna_core.llm.base import (
+    SYSTEM_CONTEXT_SPLIT,
     NO_REASONING,
     AbortSignalError,
     LLMRateLimitError,
@@ -375,6 +376,7 @@ class ClaudeCLIProvider(StreamingTurnProvider):
         reasoning_effort: str | None = None,
         context_policy: Any = None,  # the CLI owns its context; accepted, unused
     ) -> list[dict[str, Any]]:
+        system = system.replace(SYSTEM_CONTEXT_SPLIT, "\n\n") if system else system
         cli_tools: list[str] = []
         for name in builtin_tools or []:
             mapped = _BUILTIN_TOOL_MAP.get(name)
