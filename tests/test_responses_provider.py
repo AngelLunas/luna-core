@@ -119,7 +119,22 @@ def test_output_message_with_citations_appends_sources():
     assert thinking is None
     assert len(blocks) == 1 and blocks[0]["type"] == "text"
     assert blocks[0]["text"].startswith("powdery mildew")
-    assert "Sources: http://a, http://b" in blocks[0]["text"]
+    assert blocks[0]["text"].endswith("- <http://a>\n- <http://b>")
+    assert "Sources" not in blocks[0]["text"]
+
+
+def test_citations_already_inline_are_not_repeated_and_lose_the_tracking():
+    """A Spanish reply ended in «Sources: …?utm_source=openai» after citing the
+    same links inline, tracking parameter and all (Savia, 2026-12-03)."""
+    text = ("Parece una *Ipomoea*. ([nparks.gov.sg](https://nparks.gov.sg/flora/1434?utm_source=openai)) "
+            "Ver ([iceers.org](https://iceers.org/x/?a=1&utm_source=openai))")
+    resp = SimpleNamespace(output=[SimpleNamespace(type="message", content=[_part(
+        text, ["https://nparks.gov.sg/flora/1434?utm_source=openai", "https://iceers.org/x/?a=1&utm_source=openai"])])])
+    blocks, _ = _responses_output_to_blocks(resp)
+    out = blocks[0]["text"]
+    assert "utm_source" not in out and "Sources" not in out
+    assert out.endswith("(https://iceers.org/x/?a=1))")
+    assert "(https://nparks.gov.sg/flora/1434)" in out
 
 
 def test_output_function_call_becomes_tool_use():

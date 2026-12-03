@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -399,6 +400,19 @@ def _canonical_to_responses_input(
     return items
 
 
+# OpenAI's web search tags every link it cites with this tracking parameter.
+_UTM_OPENAI = re.compile(r"([?&])utm_source=openai(&?)")
+
+
+def _drop_utm(m: re.Match[str]) -> str:
+    # «?utm…&b» keeps «?b»; «?utm…» alone or «&utm…» goes; «&utm…&b» keeps «&b».
+    return m.group(1) if m.group(2) else ""
+
+
+def _untracked(url: str) -> str:
+    return _UTM_OPENAI.sub(_drop_utm, url)
+
+
 def _responses_output_to_blocks(
     response: Any,
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -428,12 +442,17 @@ def _responses_output_to_blocks(
             for p in parts:
                 for ann in getattr(p, "annotations", None) or []:
                     if getattr(ann, "type", "") == "url_citation":
-                        url = getattr(ann, "url", None)
+                        url = _untracked(getattr(ann, "url", None) or "")
                         if url and url not in urls:
                             urls.append(url)
             if text:
-                if urls:
-                    text = f"{text}\n\nSources: " + ", ".join(urls)
+                text = _UTM_OPENAI.sub(_drop_utm, text)
+                # The model cites inline; a source it did not link goes at the
+                # end as a bare link — no label word, the reply's language is
+                # the model's, not ours.
+                missing = [u for u in urls if u not in text]
+                if missing:
+                    text = f"{text}\n\n" + "\n".join(f"- <{u}>" for u in missing)
                 blocks.append({"type": "text", "text": text})
         elif itype == "function_call":
             raw = getattr(item, "arguments", "") or "{}"
