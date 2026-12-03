@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     # an agent not named keeps MAX_TOOL_ITERATIONS. A review that writes many
     # cards and reads many fiches needs more rounds than a chat turn.
     agent_tool_iterations: str = ""
+    # OpenAI's hosted tool search for deferred tools (gpt-5.4+). Off until it
+    # is measured: on Savia's doctor it loaded a deferred tool and the model
+    # then sent its fields under another tool's name, in a loop (2026-12-03).
+    openai_tool_search: bool = False
     # Where a provider's calls go when it fails one for good (retries spent,
     # or an error a retry won't fix): a JSON object from a provider's name to
     # the fallback provider's name and what to prepend to the model id there,
