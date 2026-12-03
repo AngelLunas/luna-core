@@ -297,10 +297,6 @@ _REPLAYED_ITEMS = ("tool_search_call", "tool_search_output")
 
 _MODEL_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?", re.IGNORECASE)
 
-# Where a deferred tool with no topic of its own is offered (see
-# _tools_to_responses): never alone.
-_UNGROUPED = ("more_tools", "Other tools, loaded when needed.")
-
 
 def _has_tool_search(model: str | None) -> bool:
     """The hosted tool search (deferred tools, loaded on demand) exists from
@@ -319,15 +315,9 @@ def _tools_to_responses(
 ) -> list[dict[str, Any]]:
     """Our tools as Responses tools. With ``defer``, a tool its grant marks
     ``deferred`` goes with ``defer_loading`` behind the hosted ``tool_search``:
-    the model sees its topic, and loads the schema only when it needs it — the
-    same split the Anthropic path makes with its own search. Every deferred
-    schema otherwise rode in full on every call.
-
-    Deferred tools go inside a namespace per topic (``ToolDefinition.group``),
-    as OpenAI advises: a deferred function left alone becomes a namespace of
-    its own name, and once the search that loaded it lies a few messages back
-    the model loses track of how to call it, and sends its input under
-    another function. The tools in context stay plain functions."""
+    the model sees its name and description, and loads its schema only when
+    it needs it — the same split the Anthropic path makes with its own search.
+    Every deferred schema otherwise rode in full on every call."""
     out: list[dict[str, Any]] = []
     deferring = defer and any(t.deferred for t in tools)
     if deferring:
@@ -339,27 +329,20 @@ def _tools_to_responses(
         if timezone and name in _LOCATED_BUILTINS:
             builtin["user_location"] = {"type": "approximate", "timezone": timezone}
         out.append(builtin)
-    namespaces: dict[str, dict[str, Any]] = {}
     for tool in tools:
-        function = {
-            "type": "function",
-            "name": tool.name,
-            "description": tool.description,
-            "parameters": tool.input_schema or {"type": "object", "properties": {}},
-            # Responses defaults function tools to strict, which makes every
-            # field required: the model then fills each optional one with a
-            # stand-in (0, "", []) the tool reads as a value it was given.
-            "strict": False,
-        }
-        if not (deferring and tool.deferred):
-            out.append(function)
-            continue
-        name, about = (tool.group, tool.group_description) if tool.group else _UNGROUPED
-        space = namespaces.get(name)
-        if space is None:
-            space = namespaces[name] = {"type": "namespace", "name": name, "description": about or name, "tools": []}
-            out.append(space)
-        space["tools"].append({**function, "defer_loading": True})
+        out.append(
+            {
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.input_schema or {"type": "object", "properties": {}},
+                # Responses defaults function tools to strict, which makes every
+                # field required: the model then fills each optional one with a
+                # stand-in (0, "", []) the tool reads as a value it was given.
+                "strict": False,
+                **({"defer_loading": True} if deferring and tool.deferred else {}),
+            }
+        )
     return out
 
 

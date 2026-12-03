@@ -94,10 +94,6 @@ class SystemTool:
     # It must give the same result each time for the same input: it runs
     # again on resume, so an approved call is never mistaken for an edited one.
     expand_input: Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
-    # The topic it belongs to and what the topic is for (see
-    # ToolDefinition.group): set by the host, which knows its tools' domain.
-    group: str | None = None
-    group_description: str = ""
 
 
 class SystemToolRegistry:

@@ -41,11 +41,6 @@ class ToolDefinition(BaseModel):
     # Its input must match the schema exactly, where the provider can hold the
     # model to it (a large nested input sent as broken JSON text cannot run).
     strict: bool = False
-    # The topic it belongs to (plants, products…) and what that topic is for.
-    # Where a deferred tool is loaded by topic (OpenAI's tool search), it is
-    # offered inside its topic's namespace.
-    group: str | None = None
-    group_description: str = ""
 
 
 class AbortSignalError(RuntimeError):
