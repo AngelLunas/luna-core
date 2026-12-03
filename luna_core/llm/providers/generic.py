@@ -1079,8 +1079,7 @@ class GenericProvider(StreamingTurnProvider):
             "input": _canonical_to_responses_input(messages, image_urls or None),
             "tools": _tools_to_responses(
                 tools, builtin_tools, timezone=timezone,
-                defer=(settings.openai_tool_search and _has_tool_search(model or self._default_model)
-                       and not self._via_openrouter()),
+                defer=_has_tool_search(model or self._default_model) and not self._via_openrouter(),
             ),
             "stream": True,
         }
