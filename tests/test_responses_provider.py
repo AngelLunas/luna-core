@@ -325,7 +325,8 @@ def test_a_preamble_keeps_its_phase_and_a_call_its_namespace_both_ways():
 
 
 def _tool(name: str, **kw) -> ToolDefinition:
-    return ToolDefinition(name=name, description="d", input_schema={"type": "object", "properties": {}}, **kw)
+    kw.setdefault("description", "d")
+    return ToolDefinition(name=name, input_schema={"type": "object", "properties": {}}, **kw)
 
 
 def test_deferred_tools_go_behind_the_tool_search_only_when_asked():
@@ -346,23 +347,23 @@ def test_deferred_tools_are_offered_by_topic_never_alone():
     each goes inside its topic, and one with no topic inside a shared one."""
     tools = [
         _tool("read_guide"),
-        _tool("create_plant", deferred=True, group="plants", group_description="The grower's plants."),
+        _tool("create_plant", deferred=True, group="plants", group_description="The grower's plants.",
+              description="Create one plant or several. Leave the name out when none was given."),
         _tool("register_product", deferred=True, group="products", group_description="Products."),
-        _tool("update_plant", deferred=True, group="plants", group_description="The grower's plants."),
+        _tool("update_plant", deferred=True, group="plants", group_description="The grower's plants.",
+              description="Correct a value\non an existing plant."),
         _tool("odd_one", deferred=True),
     ]
     out = _tools_to_responses(tools, None, defer=True)
     assert [t.get("name") or t["type"] for t in out] == ["tool_search", "read_guide", "plants", "products", "more_tools"]
     plants = out[2]
-    assert plants == {
-        "type": "namespace", "name": "plants", "description": "The grower's plants.",
-        "tools": [
-            {"type": "function", "name": "create_plant", "description": "d",
-             "parameters": {"type": "object", "properties": {}}, "strict": False, "defer_loading": True},
-            {"type": "function", "name": "update_plant", "description": "d",
-             "parameters": {"type": "object", "properties": {}}, "strict": False, "defer_loading": True},
-        ],
-    }
+    assert [t["name"] for t in plants["tools"]] == ["create_plant", "update_plant"]
+    assert all(t["defer_loading"] is True and t["type"] == "function" for t in plants["tools"])
+    # Unloaded, the model sees only the namespace's description: it names each tool.
+    assert plants["description"] == (
+        "The grower's plants. Its tools — create_plant: Create one plant or several.; "
+        "update_plant: Correct a value on an existing plant."
+    )
     assert [t["name"] for t in out[4]["tools"]] == ["odd_one"]
     # Without the search the topics change nothing: plain functions.
     assert all(t["type"] == "function" for t in _tools_to_responses(tools, None))

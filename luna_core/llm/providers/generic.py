@@ -300,6 +300,13 @@ _MODEL_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?", re.IGNORECASE)
 # Where a deferred tool with no topic of its own is offered (see
 # _tools_to_responses): never alone.
 _UNGROUPED = ("more_tools", "Other tools, loaded when needed.")
+_FIRST_SENTENCE = re.compile(r"(.+?[.!?])(?:\s|$)")
+
+
+def _first_sentence(text: str) -> str:
+    flat = " ".join((text or "").split())
+    m = _FIRST_SENTENCE.match(flat)
+    return m.group(1) if m else flat[:160]
 
 
 def _has_tool_search(model: str | None) -> bool:
@@ -327,7 +334,10 @@ def _tools_to_responses(
     as OpenAI advises: a deferred function left alone becomes a namespace of
     its own name, and once the search that loaded it lies a few messages back
     the model loses track of how to call it, and sends its input under
-    another function. The tools in context stay plain functions."""
+    another function. Until a namespace is loaded the model sees only its
+    description, so that names each of its tools by the first sentence of
+    its own — without it the model did not know a tool was there to load.
+    The tools in context stay plain functions."""
     out: list[dict[str, Any]] = []
     deferring = defer and any(t.deferred for t in tools)
     if deferring:
@@ -360,6 +370,9 @@ def _tools_to_responses(
             space = namespaces[name] = {"type": "namespace", "name": name, "description": about or name, "tools": []}
             out.append(space)
         space["tools"].append({**function, "defer_loading": True})
+    for space in namespaces.values():
+        listed = "; ".join(f"{t['name']}: {_first_sentence(t['description'])}" for t in space["tools"])
+        space["description"] = f"{space['description']} Its tools — {listed}"
     return out
 
 
