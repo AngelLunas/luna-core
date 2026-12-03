@@ -10,7 +10,6 @@ from luna_core.llm.base import ToolDefinition
 from luna_core.llm.providers.generic import (
     _ResponsesUsage,
     _canonical_to_responses_input,
-    _has_tool_search,
     _responses_output_to_blocks,
     _tools_to_responses,
 )
@@ -300,45 +299,28 @@ def test_the_gpt6_family_is_a_reasoning_family():
     assert _needs_responses("gpt-6-luna", [object()], None, "medium")
 
 
-# --- phase, namespace and the hosted tool search (gpt-5.4+) --------------------
+# --- phase (gpt-5.x) ----------------------------------------------------------
 
-def test_a_preamble_keeps_its_phase_and_a_call_its_namespace_both_ways():
+def test_a_preamble_keeps_its_phase_both_ways():
     """A gpt-5.x preamble replayed without its phase reads as never answered:
-    the model wrote the whole reply again after the tools (Savia's doctor,
-    2026-12-03). A deferred tool's call is refused without its namespace."""
+    the model writes the whole reply again after the tools."""
     resp = SimpleNamespace(output=[
         SimpleNamespace(type="message", phase="commentary", content=[_part("Miro el clima.")]),
-        SimpleNamespace(type="tool_search_call", id="tsc_1", execution="server", call_id=None,
-                        status="completed", arguments={"paths": ["get_weather"]}),
-        SimpleNamespace(type="function_call", call_id="c1", name="get_weather", namespace="get_weather",
-                        arguments='{"city": "Bogotá"}'),
+        SimpleNamespace(type="function_call", call_id="c1", name="get_weather", arguments='{"city": "Bogotá"}'),
     ])
     blocks, _ = _responses_output_to_blocks(resp)
     assert blocks[0] == {"type": "text", "text": "Miro el clima.", "phase": "commentary"}
-    assert blocks[1]["type"] == "openai_item" and blocks[1]["item"]["type"] == "tool_search_call"
-    assert "id" not in blocks[1]["item"]
-    assert blocks[2]["namespace"] == "get_weather"
     items = _canonical_to_responses_input([{"role": "assistant", "content": blocks}])
-    assert [i.get("type") for i in items] == ["message", "tool_search_call", "function_call"]
+    assert [i.get("type") for i in items] == ["message", "function_call"]
     assert items[0] == {"type": "message", "role": "assistant", "content": "Miro el clima.", "phase": "commentary"}
-    assert items[2]["namespace"] == "get_weather"
 
 
-def test_deferred_tools_go_behind_the_tool_search_only_when_asked():
+def test_a_deferred_tool_goes_in_full_on_this_path():
+    """Deferring is the Anthropic path's: here every schema goes, no search."""
     tools = [
         ToolDefinition(name="get_plant", description="d", input_schema={"type": "object", "properties": {}}),
         ToolDefinition(name="log_training", description="d", input_schema={"type": "object", "properties": {}}, deferred=True),
     ]
-    out = _tools_to_responses(tools, None, defer=True)
-    assert out[0] == {"type": "tool_search"}
-    by_name = {t["name"]: t for t in out if t.get("type") == "function"}
-    assert by_name["log_training"]["defer_loading"] is True and "defer_loading" not in by_name["get_plant"]
-    plain = _tools_to_responses(tools, None)
-    assert all("defer_loading" not in t for t in plain) and plain[0]["type"] == "function"
-    # Nothing deferred: no search either.
-    assert _tools_to_responses(tools[:1], None, defer=True)[0]["type"] == "function"
-
-
-def test_the_tool_search_exists_from_gpt_5_4():
-    assert _has_tool_search("gpt-5.6-luna") and _has_tool_search("gpt-5.4") and _has_tool_search("gpt-6-luna")
-    assert not _has_tool_search("gpt-5.3-codex") and not _has_tool_search("gpt-4.1") and not _has_tool_search(None)
+    out = _tools_to_responses(tools, None)
+    assert [t["type"] for t in out] == ["function", "function"]
+    assert all("defer_loading" not in t for t in out)

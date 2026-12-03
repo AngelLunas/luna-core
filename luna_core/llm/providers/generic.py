@@ -289,39 +289,16 @@ async def _watched(stream: Any, *, idle_s: float | None = None, total_s: float |
         yield event
 
 
-# A Responses output item kept in the canonical history to be replayed as it
-# came: the hosted tool search's call and output (what it loaded stays loaded).
-_OPENAI_ITEM = "openai_item"
-_REPLAYED_ITEMS = ("tool_search_call", "tool_search_output")
-
-
-_MODEL_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?", re.IGNORECASE)
-
-
-def _has_tool_search(model: str | None) -> bool:
-    """The hosted tool search (deferred tools, loaded on demand) exists from
-    gpt-5.4 on — OpenAI's tool-search guide."""
-    m = _MODEL_VERSION.search(model or "")
-    if not m:
-        return False
-    return (int(m.group(1)), int(m.group(2) or 0)) >= (5, 4)
-
-
 def _tools_to_responses(
     tools: list[ToolDefinition],
     builtin_tools: list[str] | None,
     timezone: str | None = None,
-    defer: bool = False,
 ) -> list[dict[str, Any]]:
-    """Our tools as Responses tools. With ``defer``, a tool its grant marks
-    ``deferred`` goes with ``defer_loading`` behind the hosted ``tool_search``:
-    the model sees its name and description, and loads its schema only when
-    it needs it — the same split the Anthropic path makes with its own search.
-    Every deferred schema otherwise rode in full on every call."""
+    """Our tools as Responses tools, every schema in full. A grant's
+    ``deferred`` mark is for the Anthropic path: OpenAI's tool search left
+    gpt-5.6 unable to call a function it had loaded a few messages back, and
+    with the prompt cache the full set costs no more."""
     out: list[dict[str, Any]] = []
-    deferring = defer and any(t.deferred for t in tools)
-    if deferring:
-        out.append({"type": "tool_search"})
     for name in builtin_tools or []:
         builtin: dict[str, Any] = {"type": name}
         # A search asked about "this week" answers for the user's week, not
@@ -340,7 +317,6 @@ def _tools_to_responses(
                 # field required: the model then fills each optional one with a
                 # stand-in (0, "", []) the tool reads as a value it was given.
                 "strict": False,
-                **({"defer_loading": True} if deferring and tool.deferred else {}),
             }
         )
     return out
@@ -405,9 +381,7 @@ def _canonical_to_responses_input(
             # In the order the model wrote them. A text keeps its `phase`
             # (commentary before a tool call, final_answer at the end): without
             # it a gpt-5.x model reads its own preamble as never answered and
-            # writes the whole reply again after the tools. A call keeps its
-            # `namespace` (a deferred tool's call is refused without it), and
-            # a tool search's own items go back as they came.
+            # writes the whole reply again after the tools.
             for b in content:
                 kind = b.get("type")
                 if kind == "text" and b.get("text"):
@@ -422,11 +396,7 @@ def _canonical_to_responses_input(
                         "name": b.get("name"),
                         "arguments": json.dumps(b.get("input", {}), default=str),
                     }
-                    if b.get("namespace"):
-                        call["namespace"] = b["namespace"]
                     items.append(call)
-                elif kind == _OPENAI_ITEM and isinstance(b.get("item"), dict):
-                    items.append(b["item"])
         elif role == "system":
             text = content if isinstance(content, str) else "\n".join(
                 b.get("text", "") for b in content if b.get("type") == "text"
@@ -467,13 +437,6 @@ def _responses_output_to_blocks(
             if text:
                 thinking_text = text
                 blocks.append({"type": "thinking", "thinking": text})
-        elif itype in _REPLAYED_ITEMS:
-            # Our own key, never `native`: another provider replays a `native`
-            # block as its own, and these are OpenAI's alone.
-            raw = (item.model_dump(mode="json", exclude_none=True) if hasattr(item, "model_dump")
-                   else {k: v for k, v in vars(item).items() if v is not None})
-            raw.pop("id", None)
-            blocks.append({"type": _OPENAI_ITEM, "item": raw})
         elif itype == "message":
             parts = getattr(item, "content", None) or []
             text = "".join(
@@ -513,9 +476,6 @@ def _responses_output_to_blocks(
                 "name": getattr(item, "name", ""),
                 "input": parsed,
             }
-            namespace = getattr(item, "namespace", None)
-            if namespace:
-                use["namespace"] = namespace
             blocks.append(use)
         elif itype == "web_search_call":
             action = getattr(item, "action", None)
@@ -1077,10 +1037,7 @@ class GenericProvider(StreamingTurnProvider):
         request: dict[str, Any] = {
             "model": model or self._default_model,
             "input": _canonical_to_responses_input(messages, image_urls or None),
-            "tools": _tools_to_responses(
-                tools, builtin_tools, timezone=timezone,
-                defer=_has_tool_search(model or self._default_model) and not self._via_openrouter(),
-            ),
+            "tools": _tools_to_responses(tools, builtin_tools, timezone=timezone),
             "stream": True,
         }
         if system:
