@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # seconds), and none runs past the cap: see LLMStreamStalled.
     llm_stream_idle_seconds: float = 60.0
     llm_call_max_seconds: float = 480.0
+    # Per-agent cap on a run's tool-calling rounds, as JSON {"agent name": N};
+    # an agent not named keeps MAX_TOOL_ITERATIONS. A review that writes many
+    # cards and reads many fiches needs more rounds than a chat turn.
+    agent_tool_iterations: str = ""
     # Where a provider's calls go when it fails one for good (retries spent,
     # or an error a retry won't fix): a JSON object from a provider's name to
     # the fallback provider's name and what to prepend to the model id there,

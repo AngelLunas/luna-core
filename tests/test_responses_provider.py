@@ -273,3 +273,12 @@ def test_tools_to_responses_leaves_optional_fields_optional():
     # sends a stand-in for each optional one.
     out = _tools_to_responses([ToolDefinition(name="f", description="", input_schema={})], None)
     assert out[0]["strict"] is False
+
+
+def test_the_gpt6_family_is_a_reasoning_family():
+    # gpt-6-luna missed the prefix list: it got a temperature, no effort and
+    # chat completions instead of Responses for tools.
+    from luna_core.llm.providers.generic import _fixed_temperature_model, _needs_responses, _openai_effort
+    assert _fixed_temperature_model("gpt-6-luna") and _fixed_temperature_model("gpt-6.2-sol")
+    assert _openai_effort("gpt-6-luna", "medium") == "medium"
+    assert _needs_responses("gpt-6-luna", [object()], None, "medium")

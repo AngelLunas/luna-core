@@ -37,6 +37,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from luna_core.core.config import settings
 from luna_core.engine.streaming import AgentIO
 from luna_core.engine.tool_input import read_tool_input
 from luna_core.llm.context import ContextPolicy
@@ -139,6 +140,20 @@ class OutputSchemaValidationError(AgentRunnerError):
 # Cap iterations defensively — a runaway agent that keeps emitting tool_use
 # blocks should fail fast rather than loop forever.
 MAX_TOOL_ITERATIONS = 16
+
+
+def tool_iteration_limit(agent_name: str | None) -> int:
+    """The agent's cap on tool-calling rounds: its entry in
+    ``settings.agent_tool_iterations`` when it has one, else the default."""
+    raw = settings.agent_tool_iterations
+    if not raw or not agent_name:
+        return MAX_TOOL_ITERATIONS
+    try:
+        limit = int(json.loads(raw).get(agent_name) or 0)
+    except (ValueError, AttributeError, TypeError):
+        logger.warning("agent_tool_iterations is not a JSON object of integers; using %d", MAX_TOOL_ITERATIONS)
+        return MAX_TOOL_ITERATIONS
+    return limit if limit > 0 else MAX_TOOL_ITERATIONS
 
 
 # Operators flip this env var to dump every LLM round-trip (resolved
@@ -309,7 +324,8 @@ class AgentRunner:
         resolved_system = (
             system_prompt if system_prompt is not None else build_system_prompt(agent)
         )
-        for iteration in range(MAX_TOOL_ITERATIONS):
+        max_iterations = tool_iteration_limit(agent.name)
+        for iteration in range(max_iterations):
             if _debug_llm_calls_enabled():
                 logger.warning(
                     "LLM call agent=%s model=%s node=%s iter=%d/%d\n"
@@ -321,7 +337,7 @@ class AgentRunner:
                     agent.model,
                     node_id,
                     iteration + 1,
-                    MAX_TOOL_ITERATIONS,
+                    max_iterations,
                     _truncate_for_log(resolved_system, limit=4000),
                     _truncate_for_log(messages, limit=8000),
                     [t.name for t in llm_tools],
@@ -527,7 +543,7 @@ class AgentRunner:
                 return await self._finalize_output(response_blocks, output_schema)
 
         raise AgentRunnerError(
-            f"agent exceeded MAX_TOOL_ITERATIONS={MAX_TOOL_ITERATIONS}"
+            f"agent exceeded MAX_TOOL_ITERATIONS={max_iterations}"
         )
 
     async def _words_beside(

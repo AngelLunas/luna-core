@@ -557,7 +557,8 @@ def _extract_thinking_from_choice_delta(delta: Any) -> str | None:
     return None
 
 
-_FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+# The gpt-6 family is a reasoning family too: effort, no temperature, tools on Responses.
+_FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
 
 def _uses_flex(model: str | None) -> bool:
@@ -568,7 +569,7 @@ def _uses_flex(model: str | None) -> bool:
 
 
 def _fixed_temperature_model(model: str | None) -> bool:
-    """OpenAI's reasoning models (gpt-5 family, o-series) reject any
+    """OpenAI's reasoning models (gpt-5 and gpt-6 families, o-series) reject any
     ``temperature`` other than the default and answer 400 to the request.
     The agent's stored temperature is simply not sent to them; every other
     model (gpt-4.x, gpt-5-chat-latest, Ollama, vLLM, …) keeps receiving it."""
