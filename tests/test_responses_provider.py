@@ -324,19 +324,48 @@ def test_a_preamble_keeps_its_phase_and_a_call_its_namespace_both_ways():
     assert items[2]["namespace"] == "get_weather"
 
 
+def _tool(name: str, **kw) -> ToolDefinition:
+    return ToolDefinition(name=name, description="d", input_schema={"type": "object", "properties": {}}, **kw)
+
+
 def test_deferred_tools_go_behind_the_tool_search_only_when_asked():
-    tools = [
-        ToolDefinition(name="get_plant", description="d", input_schema={"type": "object", "properties": {}}),
-        ToolDefinition(name="log_training", description="d", input_schema={"type": "object", "properties": {}}, deferred=True),
-    ]
+    tools = [_tool("get_plant"), _tool("log_training", deferred=True, group="care", group_description="Care acts.")]
     out = _tools_to_responses(tools, None, defer=True)
     assert out[0] == {"type": "tool_search"}
-    by_name = {t["name"]: t for t in out if t.get("type") == "function"}
-    assert by_name["log_training"]["defer_loading"] is True and "defer_loading" not in by_name["get_plant"]
+    assert out[1]["name"] == "get_plant" and "defer_loading" not in out[1]
+    assert out[2]["type"] == "namespace" and out[2]["tools"][0]["defer_loading"] is True
     plain = _tools_to_responses(tools, None)
-    assert all("defer_loading" not in t for t in plain) and plain[0]["type"] == "function"
+    assert all("defer_loading" not in t for t in plain) and [t["type"] for t in plain] == ["function", "function"]
     # Nothing deferred: no search either.
     assert _tools_to_responses(tools[:1], None, defer=True)[0]["type"] == "function"
+
+
+def test_deferred_tools_are_offered_by_topic_never_alone():
+    """A deferred function left alone becomes a namespace of its own name,
+    which the model loses track of once its search lies a few messages back:
+    each goes inside its topic, and one with no topic inside a shared one."""
+    tools = [
+        _tool("read_guide"),
+        _tool("create_plant", deferred=True, group="plants", group_description="The grower's plants."),
+        _tool("register_product", deferred=True, group="products", group_description="Products."),
+        _tool("update_plant", deferred=True, group="plants", group_description="The grower's plants."),
+        _tool("odd_one", deferred=True),
+    ]
+    out = _tools_to_responses(tools, None, defer=True)
+    assert [t.get("name") or t["type"] for t in out] == ["tool_search", "read_guide", "plants", "products", "more_tools"]
+    plants = out[2]
+    assert plants == {
+        "type": "namespace", "name": "plants", "description": "The grower's plants.",
+        "tools": [
+            {"type": "function", "name": "create_plant", "description": "d",
+             "parameters": {"type": "object", "properties": {}}, "strict": False, "defer_loading": True},
+            {"type": "function", "name": "update_plant", "description": "d",
+             "parameters": {"type": "object", "properties": {}}, "strict": False, "defer_loading": True},
+        ],
+    }
+    assert [t["name"] for t in out[4]["tools"]] == ["odd_one"]
+    # Without the search the topics change nothing: plain functions.
+    assert all(t["type"] == "function" for t in _tools_to_responses(tools, None))
 
 
 def test_the_tool_search_exists_from_gpt_5_4():
