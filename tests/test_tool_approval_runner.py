@@ -163,7 +163,7 @@ class _ConversationEmitter(_FakeEmitter):
         super().__init__()
         self.added: list[str] = []
 
-    async def add_text_to_last_assistant(self, text: str):
+    async def add_text_to_last_assistant(self, text: str, phase=None):
         self.added.append(text)
 
     def live_only(self):

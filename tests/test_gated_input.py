@@ -291,7 +291,7 @@ async def test_the_words_call_goes_out_as_the_turn_did():
             return [{"type": "text", "text": "Hola"}]
 
     class _Conv(_Emitter):
-        async def add_text_to_last_assistant(self, text):
+        async def add_text_to_last_assistant(self, text, phase=None):
             pass
 
         def live_only(self):

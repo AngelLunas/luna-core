@@ -202,10 +202,11 @@ class ConversationIO:
         nothing — for a completion whose text is written in by hand after."""
         return _EphemeralIO(self._redis, self._conversation_id)
 
-    async def add_text_to_last_assistant(self, text: str) -> uuid.UUID | None:
+    async def add_text_to_last_assistant(self, text: str, phase: str | None = None) -> uuid.UUID | None:
         """Put ``text`` into the conversation's latest assistant message, after
         its thinking and before its tool calls. Used when a turn pauses for
-        approval with no words of its own (they streamed live already)."""
+        approval with no words of its own (they streamed live already).
+        ``phase``: the model's mark for it (``commentary``), when it marks them."""
         row = (
             await self._db.execute(
                 select(ConversationMessage)
@@ -226,7 +227,7 @@ class ConversationIO:
             or (blocks[at].get("native") or {}).get("type") in ("thinking", "redacted_thinking")
         ):
             at += 1
-        blocks.insert(at, {"type": "text", "text": text})
+        blocks.insert(at, {"type": "text", "text": text, **({"phase": phase} if phase else {})})
         row.content = blocks
         await self._db.commit()
         return row.id

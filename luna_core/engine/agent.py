@@ -497,7 +497,7 @@ class AgentRunner:
                 if (tool := system_by_name.get(tu.get("name", ""))) is not None and tool.words_cue
             ]
             if cues and not _has_words(response_blocks):
-                text = await self._words_beside(
+                words = await self._words_beside(
                     agent=agent,
                     messages=messages,
                     tool_uses=tool_uses,
@@ -512,8 +512,8 @@ class AgentRunner:
                     image_resolver=image_resolver,
                     context_policy=context_policy,
                 )
-                if text:
-                    response_blocks.insert(0, {"type": "text", "text": text})
+                if words:
+                    response_blocks.insert(0, words)
 
             tool_result_blocks, terminal_called, terminal_value = (
                 await self._execute_tool_uses(
@@ -562,13 +562,17 @@ class AgentRunner:
         timezone: str | None,
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
-    ) -> str | None:
+    ) -> dict[str, Any] | None:
         """One text-only completion for a turn whose calls reach the user with
         no words — paused for approval, or a call they see on screen: the calls
         are answered with ``result`` (not run yet), and the model writes, as
-        ``cue`` says, what the user reads beside them. Returns the text, also
-        written into the turn's assistant message. Best-effort — the calls
-        stand either way.
+        ``cue`` says, what the user reads beside them. Returns the text block,
+        also written into the turn's assistant message, ahead of its calls.
+        Best-effort — the calls stand either way.
+
+        A model that marks its messages' phase gets these words back as its
+        ``commentary``: they sit before the calls, and replayed with no phase
+        a gpt-5.x model reads them as an answer already given.
 
         It sends the turn's call exactly as the turn sent it (builtin tools,
         context policy, image resolver) plus the answer: the provider's prompt
@@ -617,12 +621,13 @@ class AgentRunner:
         except Exception:  # noqa: BLE001 — words are a courtesy, never a failure
             logger.warning("no words beside the calls for %s", agent.name, exc_info=True)
             return None
-        text = "\n\n".join(
-            b.get("text", "").strip() for b in blocks if b.get("type") == "text" and (b.get("text") or "").strip()
-        )
-        if text:
-            await add(text)
-        return text or None
+        texts = [b for b in blocks if b.get("type") == "text" and (b.get("text") or "").strip()]
+        text = "\n\n".join(b["text"].strip() for b in texts)
+        if not text:
+            return None
+        phase = "commentary" if any(b.get("phase") for b in texts) else None
+        await add(text, phase=phase)
+        return {"type": "text", "text": text, **({"phase": phase} if phase else {})}
 
     async def _refuse_unreadable(
         self,

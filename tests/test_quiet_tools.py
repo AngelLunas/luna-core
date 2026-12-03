@@ -28,7 +28,7 @@ class _Emitter:
     async def save_message(self, node_id=None, role=None, content=None):
         self.saved.append((role, content))
 
-    async def add_text_to_last_assistant(self, text: str):
+    async def add_text_to_last_assistant(self, text: str, phase=None):
         pass
 
     def live_only(self):

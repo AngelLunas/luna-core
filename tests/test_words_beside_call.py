@@ -20,6 +20,7 @@ CUE = "Say what sets each option apart and which you recommend."
 class _Emitter:
     def __init__(self) -> None:
         self.added: list[str] = []
+        self.phases: list[str | None] = []
         self.saved: list = []
 
     async def emit(self, event_type, node_id=None, payload=None):
@@ -28,8 +29,9 @@ class _Emitter:
     async def save_message(self, node_id=None, role=None, content=None):
         self.saved.append((role, content))
 
-    async def add_text_to_last_assistant(self, text: str):
+    async def add_text_to_last_assistant(self, text: str, phase=None):
         self.added.append(text)
+        self.phases.append(phase)
 
     def live_only(self):
         return SimpleNamespace(for_session=lambda db: None)
@@ -116,3 +118,21 @@ async def test_a_tool_with_no_cue_runs_without_words(monkeypatch):
     emitter = _Emitter()
     _, ran = await _run(monkeypatch, llm, emitter, cue=None)
     assert len(llm.calls) == 1 and emitter.added == [] and len(ran) == 1
+
+
+@pytest.mark.asyncio
+async def test_words_from_a_model_that_marks_phases_go_back_as_its_commentary(monkeypatch):
+    """gpt-5.x marks the text-only answer `final_answer`; above a call it is a
+    preamble, and replayed as an answer the model reads the turn as closed."""
+    llm = _ScriptedLLM([[_ask()], [{"type": "text", "text": "Julio, te lo recomiendo.", "phase": "final_answer"}]])
+    emitter = _Emitter()
+    await _run(monkeypatch, llm, emitter)
+    assert emitter.phases == ["commentary"]
+
+
+@pytest.mark.asyncio
+async def test_words_from_a_model_with_no_phases_carry_none(monkeypatch):
+    llm = _ScriptedLLM([[_ask()], [{"type": "text", "text": "Julio, te lo recomiendo."}]])
+    emitter = _Emitter()
+    await _run(monkeypatch, llm, emitter)
+    assert emitter.phases == [None]
