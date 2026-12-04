@@ -419,6 +419,34 @@ def _untracked(url: str) -> str:
     return _UTM_OPENAI.sub(_drop_utm, url)
 
 
+# A citation mark the model writes in its own text when it means to cite a
+# search result — «\ue200cite\ue202turn2search0\ue201», private-use characters
+# around a reference only the provider can resolve. The user read it as
+# «citeturn2search0»; it is dropped, the links stay.
+_CITE_OPEN, _CITE_CLOSE = "\ue200", "\ue201"
+_CITE_MARK = re.compile("\ue200[^\ue201]*\ue201|[\ue200-\ue2ff]")
+
+
+def _uncited(text: str) -> str:
+    return _CITE_MARK.sub("", text)
+
+
+class _CiteFilter:
+    """The same marks taken out of a stream, where one may arrive split across
+    deltas: text from an opening mark is held until its close."""
+
+    def __init__(self) -> None:
+        self._held = ""
+
+    def feed(self, delta: str) -> str:
+        text = self._held + delta
+        self._held = ""
+        start = text.rfind(_CITE_OPEN)
+        if start != -1 and _CITE_CLOSE not in text[start:]:
+            text, self._held = text[:start], text[start:]
+        return _uncited(text)
+
+
 def _responses_output_to_blocks(
     response: Any,
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -452,7 +480,7 @@ def _responses_output_to_blocks(
                         if url and url not in urls:
                             urls.append(url)
             if text:
-                text = _UTM_OPENAI.sub(_drop_utm, text)
+                text = _uncited(_UTM_OPENAI.sub(_drop_utm, text))
                 # The model cites inline; a source it did not link goes at the
                 # end as a bare link — no label word, the reply's language is
                 # the model's, not ours.
@@ -1028,6 +1056,7 @@ class GenericProvider(StreamingTurnProvider):
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         text_chunk_index = 0
+        cites = _CiteFilter()
         thinking_chunk_index = 0
         final_response: Any = None
         writing = ToolWriting()
@@ -1089,7 +1118,7 @@ class GenericProvider(StreamingTurnProvider):
                     why = getattr(r, "error", None) or getattr(r, "incomplete_details", None)
                     raise LLMStreamStalled(f"stream ended {getattr(r, 'status', etype)}: {why}")
                 elif etype == "response.output_text.delta":
-                    delta = getattr(ev, "delta", "") or ""
+                    delta = cites.feed(getattr(ev, "delta", "") or "")
                     if not delta:
                         continue
                     text_parts.append(delta)

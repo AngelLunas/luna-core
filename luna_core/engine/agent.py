@@ -71,6 +71,35 @@ _WORDS_BESIDE_APPROVAL = (
 
 
 _AWAITING_APPROVAL = "Not run yet: awaiting the user's approval."
+
+
+_ALREADY_READ = (
+    " Your message beside this call already reached the user: fix the call and send it again with no "
+    "new words, unless what failed changes what you told them."
+)
+
+
+def _after_words(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A call that failed beside words the user already read: the fix goes
+    out with no second copy of those words."""
+    out = []
+    for block in results:
+        content = block.get("content")
+        if block.get("is_error") and isinstance(content, str) and _ALREADY_READ not in content:
+            block = {**block, "content": content + _ALREADY_READ}
+        out.append(block)
+    return out
+
+
+def _refusal_of(problems: list[str]) -> str:
+    """What a gated call that cannot be proposed gets back. A field left out
+    is said as missing — told its input «cannot be read… as real JSON», a
+    model with valid JSON and no title answered the user instead of sending
+    the call again, and the task was lost."""
+    head = "Not run and not shown to the user: " + "; ".join(problems) + ". "
+    if all(p.endswith("is required") for p in problems):
+        return head + "Add what is missing and send this call again now, in this same turn, with no words to the user before it."
+    return head + "Send this call again now with each of those fields as real JSON, not text, with no words to the user before it."
 _SHOWN_WITH_WORDS = (
     "Not shown yet: it goes on screen with the message you write now, which the user "
     "reads right above it."
@@ -548,6 +577,8 @@ class AgentRunner:
                     node_id=node_id,
                 )
             )
+            if _has_words(response_blocks):
+                tool_result_blocks = _after_words(tool_result_blocks)
 
             await emitter.save_message(
                 node_id=node_id,
@@ -687,9 +718,7 @@ class AgentRunner:
                 continue
             problems = unreadable.get(call_id)
             content = (
-                "Not run and not shown to the user: its input cannot be read. "
-                + "; ".join(problems)
-                + ". Send this call again with each of those fields as real JSON, not text."
+                _refusal_of(problems)
                 if problems
                 else "Not run: another call of this turn must be fixed first. Send it again with that one."
             )
