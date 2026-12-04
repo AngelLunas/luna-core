@@ -80,6 +80,27 @@ def _has_words(blocks: list[dict[str, Any]]) -> bool:
     return any(b.get("type") == "text" and (b.get("text") or "").strip() for b in blocks)
 
 
+def _read_as_answer(message: dict[str, Any]) -> dict[str, Any]:
+    """The paused message as the user read it: its words, shown beside the
+    approval cards, were the turn's answer. A model that marks its messages'
+    phase wrote them as ``commentary`` — they sat before calls — and, replayed
+    so on the resume, a gpt-5.x model reads the answer as still owed and
+    writes it again. Replayed as ``final_answer``, what follows the decided
+    calls is only what they changed."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    return {
+        **message,
+        "content": [
+            {**b, "phase": "final_answer"}
+            if b.get("type") == "text" and b.get("phase") == "commentary"
+            else b
+            for b in content
+        ],
+    }
+
+
 def _ends_quietly(
     blocks: list[dict[str, Any]],
     tool_uses: list[dict[str, Any]],
@@ -936,7 +957,7 @@ class AgentRunner:
             role=AgentMessageRole.user,
             content=tool_result_blocks,
         )
-        messages = [*history, {"role": "user", "content": tool_result_blocks}]
+        messages = [*history[:-1], _read_as_answer(history[-1]), {"role": "user", "content": tool_result_blocks}]
 
         if not _should_reinvoke(tool_uses, decisions):
             # Whole turn rejected with no reasons → don't call the LLM; the
