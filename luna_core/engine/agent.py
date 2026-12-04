@@ -61,10 +61,12 @@ logger = logging.getLogger(__name__)
 
 _WORDS_BESIDE_APPROVAL = (
     "Your calls above await the user's approval and have not run. Write now, in the "
-    "user's language, the message they read beside them: what you found, the options "
-    "you weighed and the one you recommend. Describe only the calls above, as proposals "
-    "awaiting approval; what you mean to do next, say as what follows once they are "
-    "approved — never as done. Text only — no tool calls."
+    "user's language, the short message they read with the approval cards: in one or "
+    "two sentences, what you found and what the cards will do once approved. Each card "
+    "already says it waits for them, so do not say it, do not count the cards, and do "
+    "not list options unless the choice between them is theirs. What you mean to do "
+    "next is what follows once they are approved — never said as done. Text only — no "
+    "tool calls."
 )
 
 
@@ -737,7 +739,16 @@ class AgentRunner:
             ):
                 content = "The user rejected this tool call and it was not run."
                 if decision.reason:
-                    content += f" Reason: {decision.reason}"
+                    # The only box the user can write in while a card waits is
+                    # this one: what they write in it is as often a correction,
+                    # a question or a new fact as a refusal.
+                    content = (
+                        "The user did not approve this call as proposed, and it was not run. "
+                        f"They wrote: «{decision.reason}». That can be a correction, a question or "
+                        "something new, not only a no: answer what they wrote first. If it leaves the "
+                        "call right, propose it again unchanged; if it corrects it, propose the "
+                        "corrected call; drop it only when they said they do not want it."
+                    )
                 tool_result_blocks.append(
                     {
                         "type": "tool_result",

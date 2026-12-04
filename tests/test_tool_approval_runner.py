@@ -106,7 +106,7 @@ async def test_rejected_tool_use_skips_handler():
     assert blocks[0]["type"] == "tool_result"
     assert blocks[0]["tool_use_id"] == "a"
     assert blocks[0]["is_error"] is True
-    assert "rejected" in blocks[0]["content"].lower()
+    assert "did not approve" in blocks[0]["content"]
     assert "no" in blocks[0]["content"]  # the reason is surfaced to the LLM
 
 
