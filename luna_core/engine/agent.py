@@ -59,14 +59,17 @@ from luna_core.services.tool_approval import (
 logger = logging.getLogger(__name__)
 
 
+# These words are the turn's whole answer: once the cards are decided the agent
+# adds a line at most, so a reply cut short here is never given at all.
 _WORDS_BESIDE_APPROVAL = (
     "Your calls above await the user's approval and have not run. Write now, in the "
-    "user's language, the short message they read with the approval cards: in one or "
-    "two sentences, what you found and what the cards will do once approved. Each card "
-    "already says it waits for them, so do not say it, do not count the cards, and do "
-    "not list options unless the choice between them is theirs. What you mean to do "
-    "next is what follows once they are approved — never said as done. Text only — no "
-    "tool calls."
+    "user's language, your reply to their last message — the whole of it, as full as "
+    "it would be without the cards: what you see, what you make of it and what they "
+    "should do. The cards come with the answer, they are not it: end with one sentence "
+    "on what the cards will do once approved. Each card already says it waits for "
+    "them, so do not say it, do not count the cards, and do not list options unless "
+    "the choice between them is theirs. What you mean to do next is what follows once "
+    "they are approved — never said as done. Text only — no tool calls."
 )
 
 
