@@ -31,6 +31,7 @@ async def create_pending_approvals(
     conversation_id: uuid.UUID,
     tool_uses: list[dict[str, Any]],
     agent_name: str | None = None,
+    ran_beside: list[dict[str, Any]] | None = None,
 ) -> list[ToolApproval]:
     """Persist one pending row per gated ``tool_use`` block of the assistant
     message that just suspended the turn.
@@ -46,6 +47,7 @@ async def create_pending_approvals(
             tool_input=tu.get("input") or {},
             agent_name=agent_name,
             status=ToolApprovalStatus.pending.value,
+            ran_beside=ran_beside or None,
         )
         for tu in tool_uses
     ]

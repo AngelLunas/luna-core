@@ -81,7 +81,7 @@ def _call(call_id: str, name: str = "create_crop_plan", **input_) -> dict:
 async def _run(monkeypatch, llm: _ScriptedLLM, ran: list):
     created: list = []
 
-    async def fake_create(db, *, conversation_id, tool_uses, agent_name=None):
+    async def fake_create(db, *, conversation_id, tool_uses, agent_name=None, **_kw):
         rows = [
             ToolApproval(tool_use_id=tu["id"], tool_name=tu["name"], tool_input=tu["input"],
                          status=ToolApprovalStatus.pending.value)

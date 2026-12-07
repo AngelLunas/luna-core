@@ -295,3 +295,27 @@ def test_bulk_approve_takes_the_ids_once_and_never_none():
     assert ToolApprovalBulkApprove(approval_ids=[a, b, a]).approval_ids == [a, b]
     with pytest.raises(ValidationError):
         ToolApprovalBulkApprove(approval_ids=[])
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_ran_when_the_turn_paused_is_handed_back_not_run_again():
+    called: list = []
+
+    async def handler(args, *, call_context):
+        called.append(args)
+        return {"saved": True}
+
+    kept = {"type": "tool_result", "tool_use_id": "w", "content": "{\"written\": 1}"}
+    blocks, _terminal, _tv = await _runner()._execute_tool_uses(
+        [_tool_use("w"), _tool_use("g")],
+        decisions={"g": _approval("g", ToolApprovalStatus.approved)},
+        system_by_name={"log_care_event": _tool(handler)},
+        call_context={},
+        emitter=_FakeEmitter(),
+        node_id="chat",
+        already_ran={"w": kept},
+    )
+
+    assert blocks[0] is kept  # the write that ran at the pause, as it was
+    assert len(called) == 1  # only the approved call runs now
+    assert blocks[1]["tool_use_id"] == "g"

@@ -67,6 +67,10 @@ class ToolApproval(Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="pending"
     )
+    # The tool_result blocks of the same turn's calls that needed no approval:
+    # they ran when the turn suspended, so a write the user told never waits on
+    # a card they may not answer. The resume hands them back as they were.
+    ran_beside: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # Optional rejection reason / "do this instead" instruction.
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

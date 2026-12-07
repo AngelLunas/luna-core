@@ -544,11 +544,29 @@ class AgentRunner:
                         image_resolver=image_resolver,
                         context_policy=context_policy,
                     )
+                # What needs no approval runs now: a write of what the user
+                # told must not wait on a card they may never answer — held
+                # with the gated ones, it was lost whenever the card was.
+                ran_beside: list[dict[str, Any]] = []
+                ungated = [tu for tu in tool_uses if tu.get("name", "") not in approval_names]
+                if ungated and not any(
+                    (tool := system_by_name.get(tu.get("name", ""))) is not None and tool.terminal
+                    for tu in ungated
+                ):
+                    ran_beside, _t, _v = await self._execute_tool_uses(
+                        ungated,
+                        decisions=None,
+                        system_by_name=system_by_name,
+                        call_context=call_context,
+                        emitter=emitter,
+                        node_id=node_id,
+                    )
                 created = await create_pending_approvals(
                     db,
                     conversation_id=scope_id,
                     tool_uses=gated,
                     agent_name=agent.name,
+                    ran_beside=ran_beside,
                 )
                 for ap in created:
                     await emitter.emit(
@@ -769,6 +787,7 @@ class AgentRunner:
         call_context: dict[str, Any],
         emitter: AgentIO,
         node_id: str,
+        already_ran: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], bool, Any]:
         """Run a turn's ``tool_use`` blocks into ``tool_result`` blocks.
 
@@ -784,6 +803,9 @@ class AgentRunner:
             tool_input = tool_use.get("input", {}) or {}
             tool_call_id = tool_use.get("id", "")
 
+            if already_ran and tool_call_id in already_ran:
+                tool_result_blocks.append(already_ran[tool_call_id])
+                continue
             decision = decisions.get(tool_call_id) if decisions else None
             if (
                 decision is not None
@@ -1007,6 +1029,13 @@ class AgentRunner:
                 },
             )
 
+        turn_ids = {tu.get("id", "") for tu in tool_uses}
+        already_ran = {
+            block.get("tool_use_id", ""): block
+            for ap in decisions.values()
+            if ap.tool_use_id in turn_ids
+            for block in (ap.ran_beside or [])
+        }
         tool_result_blocks, _terminal, _terminal_value = (
             await self._execute_tool_uses(
                 tool_uses,
@@ -1015,6 +1044,7 @@ class AgentRunner:
                 call_context=call_context,
                 emitter=emitter,
                 node_id=node_id,
+                already_ran=already_ran,
             )
         )
         await emitter.save_message(

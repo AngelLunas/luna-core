@@ -155,11 +155,11 @@ def _note_call(call_id: str) -> dict:
 async def _run(monkeypatch, llm: _ScriptedLLM, emitter: _Emitter, ran: list):
     created: list = []
 
-    async def fake_create(db, *, conversation_id, tool_uses, agent_name=None):
+    async def fake_create(db, *, conversation_id, tool_uses, agent_name=None, ran_beside=None, **_kw):
         rows = [
             ToolApproval(
                 tool_use_id=tu["id"], tool_name=tu["name"], tool_input=tu["input"],
-                status=ToolApprovalStatus.pending.value,
+                status=ToolApprovalStatus.pending.value, ran_beside=ran_beside or None,
             )
             for tu in tool_uses
         ]
@@ -311,3 +311,16 @@ async def test_the_words_call_goes_out_as_the_turn_did():
     assert llm.kwargs["builtin_tools"] == ["web_search"]
     assert llm.kwargs["context_policy"] is policy
     assert llm.kwargs["image_resolver"] is resolver
+
+
+@pytest.mark.asyncio
+async def test_a_write_beside_a_card_runs_when_the_turn_pauses(monkeypatch):
+    phases = [{"name": "Plántula", "entries": []}]
+    llm = _ScriptedLLM([[{"type": "text", "text": "Anoto y te dejo el plan."}, _note_call("n1"), _plan_call("p1", phases)]])
+    emitter, ran = _Emitter(), []
+    result, created = await _run(monkeypatch, llm, emitter, ran)
+
+    assert isinstance(result, SuspendedForApproval)
+    assert ran == [{"text": "x"}]  # written now, not held behind the card
+    assert [a.tool_use_id for a in created] == ["p1"]
+    assert [b["tool_use_id"] for b in created[0].ran_beside] == ["n1"]  # kept for the resume
