@@ -143,8 +143,14 @@ def _ends_quietly(
 ) -> bool:
     """Whether the turn is over once these calls ran: the message already
     says something, every call in it is quiet (``SystemTool.quiet``) and none
-    came back an error. Another pass here wrote the same message twice."""
+    came back an error. Another pass here wrote the same message twice. Words
+    the model marked ``commentary`` are its own «I go on»: the turn is not
+    over — a gpt-5.x mentor said «Reescribo el plan», kept the books and was
+    cut before it started the plan (2026-12-11). Its phase is replayed, so the
+    next pass does not write them again."""
     if not tool_uses or not _has_words(blocks):
+        return False
+    if any(b.get("type") == "text" and b.get("phase") == "commentary" for b in blocks):
         return False
     if any(b.get("type") == "tool_result" and b.get("is_error") for b in results):
         return False

@@ -129,3 +129,16 @@ async def test_a_quiet_call_with_no_words_lets_the_model_speak(monkeypatch):
     llm = _ScriptedLLM([[_call("set_onboarding_step", "s1")], [{"type": "text", "text": ANSWER}]])
     result, _ = await _run(monkeypatch, llm)
     assert len(llm.calls) == 2 and result == ANSWER
+
+
+@pytest.mark.asyncio
+async def test_words_marked_commentary_go_on_after_a_quiet_call(monkeypatch):
+    """«Reescribo el plan» marked commentary, then a quiet call: the model said
+    it goes on, so it gets its next pass — where it starts the plan."""
+    llm = _ScriptedLLM([
+        [{"type": "text", "text": "Reescribo el plan.", "phase": "commentary"}, _call("set_onboarding_step", "s1")],
+        [{"type": "text", "text": ANSWER, "phase": "final_answer"}],
+    ])
+    result, ran = await _run(monkeypatch, llm)
+    assert ran == ["set_onboarding_step"]
+    assert len(llm.calls) == 2 and ANSWER in result
