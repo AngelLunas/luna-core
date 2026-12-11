@@ -386,6 +386,11 @@ class AgentRunner:
             system_prompt if system_prompt is not None else build_system_prompt(agent)
         )
         max_iterations = tool_iteration_limit(agent.name)
+        # Whether the user already read words of this turn: a call that failed
+        # beside them is sent again with no new words, and the message the
+        # cards need is then the one already on screen — asking again for
+        # «the whole of it» put the same answer before them twice.
+        said = False
         for iteration in range(max_iterations):
             if _debug_llm_calls_enabled():
                 logger.warning(
@@ -459,6 +464,8 @@ class AgentRunner:
             messages.append({"role": "assistant", "content": response_blocks})
 
             tool_uses = [b for b in response_blocks if b.get("type") == "tool_use"]
+            spoke_before = said
+            said = said or _has_words(response_blocks)
             if not tool_uses:
                 return await self._finalize_output(response_blocks, output_schema)
 
@@ -514,7 +521,7 @@ class AgentRunner:
                 # An approval request never reaches the user without words:
                 # when the model went straight to its gated calls, it is asked
                 # once for the message the user reads beside them.
-                if not _has_words(response_blocks):
+                if not _has_words(response_blocks) and not spoke_before:
                     await self._words_beside(
                         agent=agent,
                         messages=messages,
@@ -557,7 +564,7 @@ class AgentRunner:
                 for tu in tool_uses
                 if (tool := system_by_name.get(tu.get("name", ""))) is not None and tool.words_cue
             ]
-            if cues and not _has_words(response_blocks):
+            if cues and not _has_words(response_blocks) and not spoke_before:
                 words = await self._words_beside(
                     agent=agent,
                     messages=messages,

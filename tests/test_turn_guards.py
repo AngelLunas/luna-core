@@ -133,6 +133,23 @@ async def test_a_turn_that_fails_is_announced_too():
         async with conversation_turn(redis, conversation, ttl_seconds=60):
             raise RuntimeError("provider down")
     assert [f["event_type"] for _, f in redis.published] == [RunEventType.turn_ended.value]
+    # …and says it failed, so the client shows it instead of waiting.
+    assert redis.published[0][1]["payload"]["failed"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_stop_or_a_refusal_is_not_a_failure():
+    from starlette.exceptions import HTTPException
+
+    from luna_core.llm.base import AbortSignalError
+
+    for exc in (AbortSignalError("run", "chat"), HTTPException(409)):
+        redis = _Redis()
+        conversation = uuid.uuid4()
+        with pytest.raises(type(exc)):
+            async with conversation_turn(redis, conversation, ttl_seconds=60):
+                raise exc
+        assert "failed" not in redis.published[0][1]["payload"]
 
 
 @pytest.mark.asyncio

@@ -136,3 +136,48 @@ async def test_words_from_a_model_with_no_phases_carry_none(monkeypatch):
     emitter = _Emitter()
     await _run(monkeypatch, llm, emitter)
     assert emitter.phases == [None]
+
+
+@pytest.mark.asyncio
+async def test_words_already_read_this_turn_are_not_asked_again(monkeypatch):
+    """A reply that went out beside a call that failed: the call comes back
+    alone, and its card stands under the words already on screen — asking for
+    «the whole of it» again put the same answer before the user twice."""
+    async def fails(args, *, call_context):
+        return {"error": "No se guardó nada: no tomo `effort`"}
+
+    async def ask_choice(args, *, call_context):
+        return {"shown": True}
+
+    tools = {
+        "log_it": SystemTool(name="log_it", description="", input_schema={"type": "object"},
+                             handler=fails, scope="catalog"),
+        "ask_choice": SystemTool(name="ask_choice", description="", input_schema={"type": "object"},
+                                 handler=ask_choice, scope="catalog", terminal=True, words_cue=CUE),
+    }
+    llm = _ScriptedLLM([
+        [{"type": "text", "text": "Las manchas son de exceso de riego; te propongo revisar mañana."},
+         {"type": "tool_use", "id": "l1", "name": "log_it", "input": {"effort": "job"}}],
+        [_ask()],
+    ])
+    emitter = _Emitter()
+    runner = AgentRunner(llm_router=llm, mcp_client=SimpleNamespace())
+
+    async def resolve_tools(db, agent_id, context_tool_names):
+        return [ToolDefinition(name=n, input_schema={"type": "object"}) for n in tools], tools
+
+    async def approval_names(db, agent_id):
+        return set()
+
+    monkeypatch.setattr(runner, "_resolve_tools", resolve_tools)
+    monkeypatch.setattr(runner, "_approval_required_names", approval_names)
+    agent = SimpleNamespace(
+        id=uuid.uuid4(), name="savia-doctor", llm_provider_id=None, temperature=0.2,
+        model="m", reasoning_effort=None, output_schema=None, builtin_tools=None,
+    )
+    await runner.run(
+        agent=agent, history=[], new_message="¿Qué tiene?", scope_id=uuid.uuid4(),
+        node_id="chat", emitter=emitter, db=None, redis=None, system_prompt="s",
+        approval_enabled=True,
+    )
+    assert len(llm.calls) == 2 and emitter.added == []

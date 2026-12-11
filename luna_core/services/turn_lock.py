@@ -46,7 +46,7 @@ def _text(value: object) -> str | None:
     return value.decode() if isinstance(value, bytes) else value  # type: ignore[return-value]
 
 
-async def _announce_end(redis: Redis, conversation_id: uuid.UUID) -> None:
+async def _announce_end(redis: Redis, conversation_id: uuid.UUID, *, failed: bool = False) -> None:
     """``turn_ended`` on the conversation's channel, one above its high-water
     mark so it sorts after the turn's last delta. Best-effort: the turn is
     already over, and a failed publish must not replace its outcome."""
@@ -61,7 +61,9 @@ async def _announce_end(redis: Redis, conversation_id: uuid.UUID) -> None:
             conversation_id,
             RunEventType.turn_ended,
             "chat",
-            {"conversation_id": str(conversation_id)},
+            # ``failed``: the turn ended on an error, so the client says so
+            # instead of waiting on a reply that never comes.
+            {"conversation_id": str(conversation_id), **({"failed": True} if failed else {})},
             current + 1,
         )
     except Exception:  # noqa: BLE001
@@ -87,8 +89,22 @@ async def conversation_turn(
     if listed:
         await redis.sadd(user_turns_key(owner_id), key)
         await redis.expire(user_turns_key(owner_id), ttl_seconds)
+    failed = False
     try:
         yield acquired
+    except Exception as exc:
+        # A stop the user asked for is not a failure; anything else that ends
+        # the turn is, and it is logged here with its conversation — a turn
+        # that died after compacting left no trace of why.
+        from starlette.exceptions import HTTPException
+
+        from luna_core.llm.base import AbortSignalError
+
+        # A refusal (409, 422) answers the request before any turn runs.
+        failed = not isinstance(exc, (AbortSignalError, HTTPException))
+        if failed:
+            logger.exception("turn failed for conversation %s", conversation_id)
+        raise
     finally:
         if listed:
             await redis.srem(user_turns_key(owner_id), key)
@@ -97,7 +113,7 @@ async def conversation_turn(
             if holder == token:
                 await redis.delete(key)
             if holder in (token, None):
-                await _announce_end(redis, conversation_id)
+                await _announce_end(redis, conversation_id, failed=failed)
 
 
 async def turn_running(redis: Redis, conversation_id: uuid.UUID) -> bool:
