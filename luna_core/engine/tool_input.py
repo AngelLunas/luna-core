@@ -108,7 +108,8 @@ def _walk(value: Any, schema: dict[str, Any], path: str, problems: list[str]) ->
 
 
 def read_tool_input(
-    tool_input: dict[str, Any], schema: dict[str, Any], *, check_required: bool = True
+    tool_input: dict[str, Any], schema: dict[str, Any], *, check_required: bool = True,
+    check_unknown: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
     """``(input with JSON text decoded where the schema wants a list or an
     object, problems)``. A problem is a field that still cannot be read, or a
@@ -120,4 +121,11 @@ def read_tool_input(
         for name in (schema or {}).get("required") or []:
             if value.get(name) in (None, ""):
                 problems.append(f"`{name}` is required")
+    if check_unknown and (schema or {}).get("additionalProperties") is False:
+        # A field a closed schema does not take: shown on a card and approved,
+        # the call failed after the user's yes and came back as a second card.
+        props = (schema or {}).get("properties") or {}
+        for name in value:
+            if name not in props:
+                problems.append(f"`{name}` is not a field of this tool (it takes: {', '.join(props)})")
     return value, problems

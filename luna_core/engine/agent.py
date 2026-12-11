@@ -102,6 +102,8 @@ def _refusal_of(problems: list[str]) -> str:
     head = "Not run and not shown to the user: " + "; ".join(problems) + ". "
     if all(p.endswith("is required") for p in problems):
         return head + "Add what is missing and send this call again now, in this same turn, with no words to the user before it."
+    if all("is not a field of this tool" in p for p in problems):
+        return head + "Send this call again now without those fields — what they carried goes in the field the tool takes for it, or is left out — with no words to the user before it."
     return head + "Send this call again now with each of those fields as real JSON, not text, with no words to the user before it."
 _SHOWN_WITH_WORDS = (
     "Not shown yet: it goes on screen with the message you write now, which the user "
@@ -486,7 +488,7 @@ class AgentRunner:
                 unreadable: dict[str, list[str]] = {}
                 for tu in gated:
                     read, problems = read_tool_input(
-                        tu.get("input") or {}, schemas.get(tu.get("name", ""), {})
+                        tu.get("input") or {}, schemas.get(tu.get("name", ""), {}), check_unknown=True
                     )
                     tool = system_by_name.get(tu.get("name", ""))
                     if not problems and tool is not None and tool.expand_input is not None and len(gated) < len(tool_uses):
