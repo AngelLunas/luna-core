@@ -792,9 +792,11 @@ class AgentRunner:
                     content = (
                         "The user did not approve this call as proposed, and it was not run. "
                         f"They wrote: «{decision.reason}». That can be a correction, a question or "
-                        "something new, not only a no: answer what they wrote first. If it leaves the "
-                        "call right, propose it again unchanged; if it corrects it, propose the "
-                        "corrected call; drop it only when they said they do not want it."
+                        "something new, not only a no — or a yes typed where the card asked for a "
+                        "correction («sí», «así está bien»): answer what they wrote first. If it leaves "
+                        "the call right, propose it again unchanged — after a yes, with one line that "
+                        "the card is waiting for their tap; if it corrects it, propose the corrected "
+                        "call; drop it only when they said they do not want it."
                     )
                 tool_result_blocks.append(
                     {
