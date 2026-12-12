@@ -243,6 +243,46 @@ class ConversationIO:
         return int(current.scalar() or 0) + 1
 
 
+#: The result a call stored without one gets when the history is sent again.
+ORPHAN_CALL_RESULT = "Not run: this call never got a result (the turn ended before it). Make it again if it is still needed."
+
+
+def _close_orphan_calls(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The history with every tool call that never got its result closed by
+    one that says so. A new message is only taken with no approval pending,
+    so a call still open here is one its turn left behind — and sent as it
+    is, the provider refuses the whole request, every turn after it
+    (2026-12-12: a planner's create_crop_plan left open, «No tool output
+    found for function call», the grower's next messages unanswered)."""
+    answered = {
+        str(b.get("tool_use_id"))
+        for m in history if m.get("role") == "user"
+        for b in (m.get("content") or []) if isinstance(b, dict) and b.get("type") == "tool_result"
+    }
+    out: list[dict[str, Any]] = []
+    for i, msg in enumerate(history):
+        out.append(msg)
+        if msg.get("role") != "assistant":
+            continue
+        open_ids = [
+            str(b.get("id")) for b in (msg.get("content") or [])
+            if isinstance(b, dict) and b.get("type") == "tool_use" and str(b.get("id")) not in answered
+        ]
+        if not open_ids:
+            continue
+        closing = [{"type": "tool_result", "tool_use_id": cid, "content": ORPHAN_CALL_RESULT, "is_error": True}
+                   for cid in open_ids]
+        nxt = history[i + 1] if i + 1 < len(history) else None
+        if nxt is not None and nxt.get("role") == "user" and any(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in (nxt.get("content") or [])
+        ):
+            # Results go together, right after their calls.
+            history[i + 1] = {**nxt, "content": [*closing, *(nxt.get("content") or [])]}
+        else:
+            out.append({"role": "user", "content": closing})
+    return out
+
+
 #: How often a compaction in progress looks for the user's stop.
 _ABORT_POLL_S = 0.5
 
@@ -333,7 +373,7 @@ class ChatRunner:
                 image_resolver=image_resolver,
                 policy=context_policy,
             )
-        history = [_canonical(row) for row in rows]
+        history = _close_orphan_calls([_canonical(row) for row in rows])
         if trailing_note and new_message is None and not attachments:
             # Sent as the input's last message and never stored: a nudge for
             # the continuation turn (see routers.conversations._follow_handoffs).
