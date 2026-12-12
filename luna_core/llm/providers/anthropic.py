@@ -441,9 +441,15 @@ def _canonical_to_anthropic_messages(
                 result.append({"role": "user", "content": parts})
         elif role == "assistant":
             parts = []
+            paired = _paired_server_calls(content)
             for b in content:
                 btype = b.get("type")
                 native = b.get("native")
+                if native is not None and not _has_its_pair(native, paired):
+                    # A server call stored without its result (or a result
+                    # without its call): sent, the API refuses the whole
+                    # request, and every turn after it fails (2026-12-11).
+                    continue
                 if not tools_declared and btype == "tool_use":
                     parts.append(_flatten_tool_block(b))
                 elif not tools_declared and native is not None:
@@ -473,6 +479,31 @@ def _canonical_to_anthropic_messages(
             if text:
                 result.append({"role": "user", "content": [{"type": "text", "text": text}]})
     return result
+
+
+def _paired_server_calls(content: list[dict[str, Any]]) -> set[str]:
+    """The ids of the server-tool calls of one stored message that have their
+    result beside them."""
+    calls: set[str] = set()
+    answered: set[str] = set()
+    for b in content:
+        native = b.get("native") if isinstance(b, dict) else None
+        if not isinstance(native, dict):
+            continue
+        if native.get("type") == "server_tool_use" and native.get("id"):
+            calls.add(native["id"])
+        elif str(native.get("type", "")).endswith("_tool_result") and native.get("tool_use_id"):
+            answered.add(native["tool_use_id"])
+    return calls & answered
+
+
+def _has_its_pair(native: dict[str, Any], paired: set[str]) -> bool:
+    kind = str(native.get("type", ""))
+    if kind == "server_tool_use":
+        return native.get("id") in paired
+    if kind.endswith("_tool_result") and "tool_use_id" in native:
+        return native.get("tool_use_id") in paired
+    return True
 
 
 def _replayable_search(
