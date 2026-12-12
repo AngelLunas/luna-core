@@ -31,3 +31,8 @@ def test_a_failed_call_beside_words_is_sent_back_with_no_new_words():
 def test_a_missing_field_is_said_missing_and_bad_json_is_said_unreadable():
     assert "Add what is missing" in _refusal_of(["`title` is required"])
     assert "as real JSON" in _refusal_of(["`items` is not valid JSON (line 1, column 3)"])
+
+
+def test_a_refused_value_is_fixed_not_resent_as_json():
+    out = _refusal_of(["risks[0] no se puede guardar: String should have at most 40 characters"])
+    assert "real JSON" not in out and "Fix each of those values" in out

@@ -104,7 +104,12 @@ def _refusal_of(problems: list[str]) -> str:
         return head + "Add what is missing and send this call again now, in this same turn, with no words to the user before it."
     if all("is not a field of this tool" in p for p in problems):
         return head + "Send this call again now without those fields — what they carried goes in the field the tool takes for it, or is left out — with no words to the user before it."
-    return head + "Send this call again now with each of those fields as real JSON, not text, with no words to the user before it."
+    if all("JSON" in p for p in problems):
+        return head + "Send this call again now with each of those fields as real JSON, not text, with no words to the user before it."
+    # A value the host refused (too long, out of range, a phase already past):
+    # told «as real JSON», the planner resent the same text three times
+    # (2026-12-11, risks over 40 characters).
+    return head + "Fix each of those values as it says and send this call again now, with no words to the user before it."
 _SHOWN_WITH_WORDS = (
     "Not shown yet: it goes on screen with the message you write now, which the user "
     "reads right above it."
