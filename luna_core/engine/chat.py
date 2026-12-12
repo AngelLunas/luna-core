@@ -43,6 +43,7 @@ from luna_core.engine.emitter import (
     publish_run_event,
 )
 from luna_core.engine.streaming import SupportsSequence
+from luna_core.llm.base import AbortSignalError, abort_key
 from luna_core.llm.context import COMPACTION_BLOCK, ContextPolicy, compaction_block, public_compaction
 from luna_core.llm.router import LLMRouter
 from luna_core.mcp.client import MCPClient
@@ -240,6 +241,29 @@ class ConversationIO:
             ).where(ConversationMessage.conversation_id == self._conversation_id)
         )
         return int(current.scalar() or 0) + 1
+
+
+#: How often a compaction in progress looks for the user's stop.
+_ABORT_POLL_S = 0.5
+
+
+async def _unless_aborted(redis: Redis, conversation_id: uuid.UUID, work: Any) -> Any:
+    """``work``'s result, or ``AbortSignalError`` as soon as the user stops
+    the turn. A compaction runs for seconds before the first token: the stop
+    the provider checks only while streaming used to wait it out, and the
+    composer, already released, met a turn still running (2026-12-10)."""
+    task = asyncio.ensure_future(work)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=_ABORT_POLL_S)
+            if done:
+                return task.result()
+            if await redis.get(abort_key(conversation_id)):
+                task.cancel()
+                raise AbortSignalError(conversation_id, _CHAT_NODE)
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 class ChatRunner:
@@ -443,15 +467,19 @@ class ChatRunner:
             )
             return rows
         await io.emit(RunEventType.compaction_started, node_id=_CHAT_NODE, payload={})
-        native = await self._runner.compact(
-            agent,
-            [_canonical(row) for row in summarized],
+        native = await _unless_aborted(
+            io._redis,
             conversation_id,
-            db,
-            system_prompt=system_prompt,
-            image_resolver=image_resolver,
-            timezone=timezone,
-            instructions=policy.compaction_instructions,
+            self._runner.compact(
+                agent,
+                [_canonical(row) for row in summarized],
+                conversation_id,
+                db,
+                system_prompt=system_prompt,
+                image_resolver=image_resolver,
+                timezone=timezone,
+                instructions=policy.compaction_instructions,
+            ),
         )
         if native is None:
             await io.emit(RunEventType.compaction_completed, node_id=_CHAT_NODE, payload={"compacted": False})

@@ -83,9 +83,16 @@ class SendMessageRequest(BaseModel):
     # kind (a video's block is what makes it a ``vid-N`` rather than lost).
     media_ids: list[uuid.UUID] = Field(default_factory=list)
     attachments: list[AttachmentRef] = Field(default_factory=list)
+    # Answer the user's last message, which a stopped turn left unanswered,
+    # without storing it again: the turn runs over the history as it is.
+    answer_last: bool = False
 
     @model_validator(mode="after")
     def _require_text_or_media(self) -> "SendMessageRequest":
+        if self.answer_last:
+            if self.new_message.strip() or self.media_ids or self.attachments:
+                raise ValueError("answer_last takes no new_message or media")
+            return self
         if not self.new_message.strip() and not self.media_ids and not self.attachments:
             raise ValueError("new_message, media_ids or attachments is required")
         return self

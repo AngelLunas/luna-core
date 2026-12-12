@@ -48,7 +48,7 @@ from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT, AbortSignalError, abort_key
 from luna_core.llm.context import ContextPolicy
 from luna_core.engine.websocket import WebSocketManager
 from luna_core.models.agent import Agent
-from luna_core.models.conversation import Conversation
+from luna_core.models.conversation import Conversation, ConversationMessage, ConversationMessageRole
 from luna_core.models.tool_approval import ToolApprovalStatus
 from luna_core.schemas.conversation import (
     ConversationCreate,
@@ -463,8 +463,16 @@ async def _send_turn(
     # routing-aware resolver emits routing_started/routing_decided on it so
     # the client can show the decision phase ahead of the first token.
     io = ConversationIO(db, redis, conversation_id)
+    unanswered = await _unanswered_text(db, conversation_id) if payload.answer_last else None
+    if payload.answer_last and unanswered is None:
+        raise _refusal(
+            status.HTTP_409_CONFLICT,
+            "nothing_to_answer",
+            "The conversation's last message is not an unanswered user message.",
+        )
+    query = unanswered if payload.answer_last else payload.new_message
     agent = await _resolve_agent(
-        resolver, db, conversation, query=payload.new_message, io=io
+        resolver, db, conversation, query=query, io=io
     )
     timing.mark("route")
 
@@ -475,7 +483,7 @@ async def _send_turn(
     attachments = payload.attachment_blocks() or None
     try:
         system_prompt = await _augment_system_prompt(
-            request, db, conversation, agent, payload.new_message
+            request, db, conversation, agent, query
         )
         if payload.new_message or attachments:
             turn_context = await _turn_context_block(
@@ -493,7 +501,7 @@ async def _send_turn(
         result = await runner.send(
             agent=agent,
             conversation_id=conversation_id,
-            new_message=payload.new_message,
+            new_message=None if payload.answer_last else payload.new_message,
             db=db,
             redis=redis,
             system_prompt=system_prompt,
@@ -506,7 +514,7 @@ async def _send_turn(
         first_agent = agent
         agent, result = await _follow_handoffs(
             db, request, conversation, redis, user.id, agent, result,
-            query=payload.new_message,
+            query=query,
         )
         if agent.id != first_agent.id:
             timing.mark("handoff")
@@ -1028,6 +1036,33 @@ async def _reads_preamble_as_background(db: AsyncSession | None, agent: Agent) -
         logger.warning("could not read the provider kind of %s", getattr(agent, "name", "?"), exc_info=True)
         return False
     return kind is not None and kind not in _PREAMBLE_ENOUGH
+
+
+async def _unanswered_text(db: AsyncSession | None, conversation_id: uuid.UUID) -> str | None:
+    """The words of the conversation's last message when it is the user's and
+    nothing answered it (a turn they stopped before it said anything); None
+    otherwise. A tool result is the user's role but not their words."""
+    if db is None:
+        return None
+    row = await db.scalar(
+        select(ConversationMessage)
+        .where(
+            ConversationMessage.conversation_id == conversation_id,
+            ConversationMessage.is_partial.is_(False),
+        )
+        .order_by(ConversationMessage.sequence.desc())
+        .limit(1)
+    )
+    if row is None or row.role is not ConversationMessageRole.user:
+        return None
+    blocks = row.content if isinstance(row.content, list) else []
+    if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
+        return None
+    words = " ".join(
+        str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+    ).strip()
+    has_media = any(isinstance(b, dict) and b.get("type") in ("image", "video") for b in blocks)
+    return words or ("(media)" if has_media else None)
 
 
 async def _last_sequence(db: AsyncSession | None, conversation_id: uuid.UUID) -> int | None:
