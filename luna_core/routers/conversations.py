@@ -9,13 +9,17 @@ so luna-core stays free of any host's agent/tool/metering choices:
     app.state.chat_agent_resolver: AgentResolver           # required for turns
     app.state.chat_metering_hook:                          # optional
         Callable[[MeteringContext], Awaitable[None]] | None
+    app.state.chat_suspended_hook:                         # optional
+        Callable[[MeteringContext], Awaitable[None]] | None
     app.state.chat_context_policy:                         # optional
         Callable[[AsyncSession, Agent], Awaitable[ContextPolicy | None]]
 
 The resolver picks which agent answers a given conversation (a host with one
 orchestrator just returns it; see ``AgentResolver`` for the routing-aware
 shape a multi-agent host can opt into); the metering hook, if set, runs after
-each turn.
+each turn; the suspended hook, if set, after a turn that paused on an approval
+card — what the turn said is already final, and a card the user never decides
+would otherwise leave it out of whatever the host does after a turn.
 """
 from __future__ import annotations
 
@@ -1135,12 +1139,26 @@ async def _turn_response(
     result: Any,
 ) -> SendMessageResponse:
     """Map a runner result to the API response. A suspended turn becomes
-    ``awaiting_approval`` with the pending calls; a finished turn becomes
-    ``completed`` and fires the optional metering hook."""
+    ``awaiting_approval`` with the pending calls and fires the optional
+    suspended hook; a finished turn becomes ``completed`` and fires the
+    optional metering hook."""
     if isinstance(result, SuspendedForApproval):
         pending = await list_approvals(
             db, conversation_id, status=ToolApprovalStatus.pending.value
         )
+        suspended_hook = getattr(request.app.state, "chat_suspended_hook", None)
+        if suspended_hook is not None:
+            try:
+                await suspended_hook(
+                    MeteringContext(
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                        agent=agent,
+                        output=result,
+                    )
+                )
+            except Exception:  # noqa: BLE001 — the paused turn is answered regardless
+                logger.exception("chat_suspended_hook failed for %s", conversation_id)
         return SendMessageResponse(
             conversation_id=conversation_id,
             status="awaiting_approval",
