@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import uuid
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -92,6 +93,31 @@ def _after_words(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             block = {**block, "content": content + _ALREADY_READ}
         out.append(block)
     return out
+
+
+class _SilentIO:
+    """An IO that streams nothing and keeps nothing: the resend of failed
+    calls is read whole when it is back, and only its calls are kept."""
+
+    def __init__(self, scope_id: uuid.UUID) -> None:
+        self._scope_id = scope_id
+
+    @property
+    def scope_id(self) -> uuid.UUID:
+        return self._scope_id
+
+    @property
+    def usage_scope_id(self) -> uuid.UUID:
+        return self._scope_id
+
+    def for_session(self, _db: Any) -> "_SilentIO":
+        return self
+
+    async def emit(self, event_type: Any, node_id: str | None = None, payload: dict[str, Any] | None = None) -> Any:
+        return SimpleNamespace(sequence=0)
+
+    async def save_message(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
 
 
 def _settle(unsettled: dict[str, str], tool_uses: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
@@ -432,10 +458,8 @@ class AgentRunner:
         # cards need is then the one already on screen — asking again for
         # «the whole of it» put the same answer before them twice.
         said = False
-        # Calls of this turn that failed and were not sent again, by tool; and
-        # how the turn was ending when they were put back to the model once.
+        # Calls of this turn that failed and were not sent again, by tool.
         unsettled: dict[str, str] = {}
-        ending: tuple[str, Any] | None = None
         for iteration in range(max_iterations):
             if _debug_llm_calls_enabled():
                 logger.warning(
@@ -512,14 +536,13 @@ class AgentRunner:
             spoke_before = said
             said = said or _has_words(response_blocks)
             if not tool_uses:
-                if ending is not None:
-                    return await self._end(ending, output_schema)
-                if unsettled and iteration < max_iterations - 1:
-                    ending = ("final", response_blocks)
-                    cue = [_retry_cue(unsettled)]
-                    await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=cue)
-                    messages.append({"role": "user", "content": cue})
-                    continue
+                if unsettled:
+                    await self._resend_failed(
+                        unsettled, [], messages=messages, agent=agent, system=resolved_system, tools=llm_tools,
+                        approval_names=approval_names, system_by_name=system_by_name, call_context=call_context,
+                        scope_id=scope_id, node_id=node_id, emitter=emitter, image_resolver=image_resolver,
+                        context_policy=context_policy,
+                    )
                 return await self._finalize_output(response_blocks, output_schema)
 
             # Human-in-the-loop: if any tool_use in this turn needs approval for
@@ -669,19 +692,24 @@ class AgentRunner:
                 tool_result_blocks = _after_words(tool_result_blocks)
             _settle(unsettled, tool_uses, tool_result_blocks)
 
-            # How the turn ends: as it was ending before the failed calls were
-            # put back (the resend is its last pass, so the question already
-            # on screen is never asked twice); a terminal system tool hands
-            # control back to whoever injected it, with its arguments; a
-            # quiet message is the reply.
-            exit_: tuple[str, Any] | None = ending
-            if exit_ is None and terminal_called:
+            # How the turn ends: a terminal system tool hands control back to
+            # whoever injected it, with its arguments; a quiet message is the
+            # reply. Either way a call of the turn that failed and was not sent
+            # again is put back to the model first, silently (`_resend_failed`).
+            exit_: tuple[str, Any] | None = None
+            if terminal_called:
                 exit_ = ("terminal", terminal_value)
-            elif exit_ is None and _ends_quietly(response_blocks, tool_uses, system_by_name, tool_result_blocks):
+            elif _ends_quietly(response_blocks, tool_uses, system_by_name, tool_result_blocks):
                 exit_ = ("final", response_blocks)
-            if exit_ is not None and ending is None and unsettled and iteration < max_iterations - 1:
-                ending, exit_ = exit_, None
-                tool_result_blocks = [*tool_result_blocks, _retry_cue(unsettled)]
+
+            if exit_ is not None and unsettled:
+                await self._resend_failed(
+                    unsettled, tool_result_blocks, messages=messages, agent=agent, system=resolved_system,
+                    tools=llm_tools, approval_names=approval_names, system_by_name=system_by_name,
+                    call_context=call_context, scope_id=scope_id, node_id=node_id, emitter=emitter,
+                    image_resolver=image_resolver, context_policy=context_policy,
+                )
+                return await self._end(exit_, output_schema)
 
             await emitter.save_message(
                 node_id=node_id,
@@ -1032,6 +1060,76 @@ class AgentRunner:
         if kind == "terminal":
             return value if isinstance(value, dict) else {}
         return await self._finalize_output(value, output_schema)
+
+    async def _resend_failed(
+        self,
+        unsettled: dict[str, str],
+        results: list[dict[str, Any]],
+        *,
+        messages: list[dict[str, Any]],
+        agent: Agent,
+        system: str | None,
+        tools: list[LLMToolDefinition],
+        approval_names: set[str],
+        system_by_name: dict[str, Any],
+        call_context: dict[str, Any],
+        scope_id: uuid.UUID,
+        node_id: str,
+        emitter: AgentIO,
+        image_resolver: Any,
+        context_policy: Any,
+    ) -> None:
+        """The turn is ending with calls that failed and were never sent
+        again: the model is put back to them once, with their errors, and
+        whatever it sends again runs. Silent — nothing it writes reaches the
+        user (its words, if any, are dropped: what they read stands), and
+        when it sends nothing, nothing is kept but ``results``, the turn's
+        last results still to be saved. A call that needs approval is not
+        sent this way: it waits for the grower's next message."""
+        cue = _retry_cue(unsettled)
+        ask = [*messages, {"role": "user", "content": [*results, cue]}]
+        try:
+            blocks = await self._llm.complete(
+                provider_id=agent.llm_provider_id,
+                messages=ask,
+                system=system,
+                tools=tools,
+                temperature=agent.temperature,
+                model=agent.model,
+                output_schema=None,
+                run_id=scope_id,
+                node_id=node_id,
+                make_io=lambda _db: _SilentIO(scope_id),
+                image_resolver=image_resolver,
+                builtin_tools=list(getattr(agent, "builtin_tools", None) or []) or None,
+                timezone=call_context.get("timezone"),
+                reasoning_effort=getattr(agent, "reasoning_effort", None),
+                context_policy=context_policy,
+            )
+        except Exception:  # noqa: BLE001 — a second chance, never a failure of the turn
+            logger.warning("no resend of failed calls for %s", agent.name, exc_info=True)
+            blocks = []
+        resent = [b for b in blocks if b.get("type") == "tool_use"]
+        if not resent or any(b.get("name", "") in (approval_names or set()) for b in resent):
+            if results:
+                await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=results)
+                messages.append({"role": "user", "content": results})
+            return
+        kept = [b for b in blocks if b.get("type") in ("thinking", "redacted_thinking", "tool_use")]
+        await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=[*results, cue])
+        messages.append({"role": "user", "content": [*results, cue]})
+        await emitter.save_message(node_id=node_id, role=AgentMessageRole.assistant, content=kept)
+        messages.append({"role": "assistant", "content": kept})
+        ran, _terminal, _value = await self._execute_tool_uses(
+            resent,
+            decisions=None,
+            system_by_name=system_by_name,
+            call_context=call_context,
+            emitter=emitter,
+            node_id=node_id,
+        )
+        await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=ran)
+        messages.append({"role": "user", "content": ran})
 
     async def resume(
         self,

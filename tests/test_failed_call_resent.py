@@ -109,9 +109,9 @@ async def test_a_failed_call_left_behind_a_question_is_sent_again_and_the_questi
     ]
     assert result == {"field": "light"}  # ends as it was ending: on the question
     assert len(llm.calls) == 3  # nothing after the resend: the question is not asked again
-    cue = " ".join(_cue_in(m) for m in llm.calls[2]["messages"] if m["role"] == "user")
+    cue = _cue_in(llm.calls[2]["messages"][-1])
     assert "set_intent" in cue and "sin `medium`" in cue
-    # The cue rides the results the user never reads as theirs.
+    # The cue is kept with the results it answered, never shown as theirs.
     assert any(b.get("type") == "context" for _role, content in emitter.saved for b in content)
 
 
@@ -164,3 +164,34 @@ async def test_a_model_that_sends_nothing_back_ends_the_turn_as_it_was(monkeypat
     ])
     result, _ = await _run(monkeypatch, llm, _Emitter())
     assert len(llm.calls) == 3 and result == {"field": "light"}
+
+
+@pytest.mark.asyncio
+async def test_words_the_model_writes_on_the_resend_never_reach_the_user(monkeypatch):
+    """Told to send the call again with no words, Haiku wrote «Todo lo que me
+    dijiste ya está guardado…» as well (2026-12-13): the resend is read whole
+    and only its calls are kept."""
+    llm = _ScriptedLLM([
+        [_use("i1", "set_intent", medium="coco", feeding_source="water")],
+        [{"type": "text", "text": "¿Pones luz?"}, _use("q1", "ask_choice", field="light")],
+        [{"type": "text", "text": "Todo lo que me dijiste ya está guardado."}, _use("i2", "set_intent", feeding_source="water")],
+    ])
+    emitter = _Emitter()
+    result, ran = await _run(monkeypatch, llm, emitter)
+    assert ran[-1] == ("set_intent", {"feeding_source": "water"}) and result == {"field": "light"}
+    saved_texts = [b.get("text") for _role, content in emitter.saved for b in content if b.get("type") == "text"]
+    assert "Todo lo que me dijiste ya está guardado." not in saved_texts
+
+
+@pytest.mark.asyncio
+async def test_a_resend_with_only_words_keeps_nothing(monkeypatch):
+    llm = _ScriptedLLM([
+        [_use("i1", "set_intent", medium="coco")],
+        [{"type": "text", "text": "¿Pones luz?"}, _use("q1", "ask_choice", field="light")],
+        [{"type": "text", "text": "No se puede arreglar."}],
+    ])
+    emitter = _Emitter()
+    result, ran = await _run(monkeypatch, llm, emitter)
+    assert result == {"field": "light"} and len(ran) == 2
+    assert not any(b.get("type") == "context" for _role, content in emitter.saved for b in content)
+    assert all(b.get("text") != "No se puede arreglar." for _role, content in emitter.saved for b in content)
