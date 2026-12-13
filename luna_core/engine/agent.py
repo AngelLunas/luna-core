@@ -94,6 +94,40 @@ def _after_words(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _settle(unsettled: dict[str, str], tool_uses: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """Keep, by tool, the calls of this turn that failed and were not sent
+    again since: an error is kept with its words, a later call of the same
+    tool that ran clears it."""
+    names = {tu.get("id"): tu.get("name", "") for tu in tool_uses}
+    for block in results:
+        name = names.get(block.get("tool_use_id")) if block.get("type") == "tool_result" else None
+        if not name:
+            continue
+        if block.get("is_error"):
+            content = block.get("content")
+            unsettled[name] = content if isinstance(content, str) else json.dumps(content, default=str)
+        else:
+            unsettled.pop(name, None)
+
+
+def _retry_cue(unsettled: dict[str, str]) -> dict[str, Any]:
+    """What the model reads when its turn would end with a call that failed
+    and was never sent again: the error told it to fix and resend, and a
+    model that went on to its question instead lost what the call carried
+    (2026-12-12: `set_crop_intent` refused for its `medium`, the feed beside
+    it never saved). A ``context`` block: the model reads it, the user never."""
+    details = "; ".join(f"`{name}`: {error[:400]}" for name, error in unsettled.items())
+    return {
+        "type": "context",
+        "context": (
+            "(Before this turn ends: these calls failed earlier in it and were not sent again — "
+            f"{details}. Send each again now, fixed as its error says, alone: no words to the user and "
+            "no other call — what you already wrote and showed them stands. One that cannot be fixed is "
+            "not sent.)"
+        ),
+    }
+
+
 def _refusal_of(problems: list[str]) -> str:
     """What a gated call that cannot be proposed gets back. A field left out
     is said as missing — told its input «cannot be read… as real JSON», a
@@ -398,6 +432,10 @@ class AgentRunner:
         # cards need is then the one already on screen — asking again for
         # «the whole of it» put the same answer before them twice.
         said = False
+        # Calls of this turn that failed and were not sent again, by tool; and
+        # how the turn was ending when they were put back to the model once.
+        unsettled: dict[str, str] = {}
+        ending: tuple[str, Any] | None = None
         for iteration in range(max_iterations):
             if _debug_llm_calls_enabled():
                 logger.warning(
@@ -474,6 +512,14 @@ class AgentRunner:
             spoke_before = said
             said = said or _has_words(response_blocks)
             if not tool_uses:
+                if ending is not None:
+                    return await self._end(ending, output_schema)
+                if unsettled and iteration < max_iterations - 1:
+                    ending = ("final", response_blocks)
+                    cue = [_retry_cue(unsettled)]
+                    await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=cue)
+                    messages.append({"role": "user", "content": cue})
+                    continue
                 return await self._finalize_output(response_blocks, output_schema)
 
             # Human-in-the-loop: if any tool_use in this turn needs approval for
@@ -518,6 +564,7 @@ class AgentRunner:
                         emitter=emitter,
                         node_id=node_id,
                     )
+                    _settle(unsettled, tool_uses, tool_result_blocks)
                     await emitter.save_message(
                         node_id=node_id,
                         role=AgentMessageRole.user,
@@ -620,6 +667,21 @@ class AgentRunner:
             )
             if _has_words(response_blocks):
                 tool_result_blocks = _after_words(tool_result_blocks)
+            _settle(unsettled, tool_uses, tool_result_blocks)
+
+            # How the turn ends: as it was ending before the failed calls were
+            # put back (the resend is its last pass, so the question already
+            # on screen is never asked twice); a terminal system tool hands
+            # control back to whoever injected it, with its arguments; a
+            # quiet message is the reply.
+            exit_: tuple[str, Any] | None = ending
+            if exit_ is None and terminal_called:
+                exit_ = ("terminal", terminal_value)
+            elif exit_ is None and _ends_quietly(response_blocks, tool_uses, system_by_name, tool_result_blocks):
+                exit_ = ("final", response_blocks)
+            if exit_ is not None and ending is None and unsettled and iteration < max_iterations - 1:
+                ending, exit_ = exit_, None
+                tool_result_blocks = [*tool_result_blocks, _retry_cue(unsettled)]
 
             await emitter.save_message(
                 node_id=node_id,
@@ -628,14 +690,8 @@ class AgentRunner:
             )
             messages.append({"role": "user", "content": tool_result_blocks})
 
-            if terminal_called:
-                # A terminal system tool short-circuits the LLM loop: the
-                # agent has explicitly handed control back to whoever
-                # injected the tool. We return the captured arguments so
-                # the caller (e.g. the iteration runtime) can act on them.
-                return terminal_value if isinstance(terminal_value, dict) else {}
-            if _ends_quietly(response_blocks, tool_uses, system_by_name, tool_result_blocks):
-                return await self._finalize_output(response_blocks, output_schema)
+            if exit_ is not None:
+                return await self._end(exit_, output_schema)
 
         raise AgentRunnerError(
             f"agent exceeded MAX_TOOL_ITERATIONS={max_iterations}"
@@ -968,6 +1024,14 @@ class AgentRunner:
             )
 
         return tool_result_blocks, terminal_called, terminal_value
+
+    async def _end(self, exit_: tuple[str, Any], output_schema: Any) -> Any:
+        """Close the turn the way it was ending: a terminal tool's arguments,
+        or the final message read as the output."""
+        kind, value = exit_
+        if kind == "terminal":
+            return value if isinstance(value, dict) else {}
+        return await self._finalize_output(value, output_schema)
 
     async def resume(
         self,

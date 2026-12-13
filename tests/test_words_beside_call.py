@@ -159,6 +159,8 @@ async def test_words_already_read_this_turn_are_not_asked_again(monkeypatch):
         [{"type": "text", "text": "Las manchas son de exceso de riego; te propongo revisar mañana."},
          {"type": "tool_use", "id": "l1", "name": "log_it", "input": {"effort": "job"}}],
         [_ask()],
+        # The call that failed is put back once before the turn ends.
+        [],
     ])
     emitter = _Emitter()
     runner = AgentRunner(llm_router=llm, mcp_client=SimpleNamespace())
@@ -180,4 +182,4 @@ async def test_words_already_read_this_turn_are_not_asked_again(monkeypatch):
         node_id="chat", emitter=emitter, db=None, redis=None, system_prompt="s",
         approval_enabled=True,
     )
-    assert len(llm.calls) == 2 and emitter.added == []
+    assert len(llm.calls) == 3 and emitter.added == []

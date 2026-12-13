@@ -119,9 +119,13 @@ async def test_a_quiet_call_that_fails_goes_back_to_the_model(monkeypatch):
     llm = _ScriptedLLM([
         [{"type": "text", "text": ANSWER}, _call("set_onboarding_step", "s1")],
         [{"type": "text", "text": "(corregido)"}],
+        # Its words did not send the call again: it is put back once, and the
+        # turn ends on those words.
+        [_call("set_onboarding_step", "s2")],
     ])
-    result, _ = await _run(monkeypatch, llm, step_fails=True)
-    assert len(llm.calls) == 2 and result == "(corregido)"
+    result, ran = await _run(monkeypatch, llm, step_fails=True)
+    assert len(llm.calls) == 3 and result == "(corregido)"
+    assert ran == ["set_onboarding_step", "set_onboarding_step"]
 
 
 @pytest.mark.asyncio
