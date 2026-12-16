@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     # part's cache lives this long ("30m" or "12h").
     responses_cache_breakpoints: bool = True
     responses_stable_cache_ttl: str = "12h"
+    # How much of an OpenAI reasoning model's thinking comes back as its
+    # readable summary: "auto", "concise" or "detailed" (the raw reasoning is
+    # only returned encrypted). "detailed" when a run is to be read.
+    responses_reasoning_summary: str = "auto"
     # Per-agent cap on a run's tool-calling rounds, as JSON {"agent name": N};
     # an agent not named keeps MAX_TOOL_ITERATIONS. A review that writes many
     # cards and reads many fiches needs more rounds than a chat turn.

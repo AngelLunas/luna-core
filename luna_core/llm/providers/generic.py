@@ -1131,7 +1131,7 @@ class GenericProvider(StreamingTurnProvider):
             # The summary streams while the model thinks: what the screen
             # shows meanwhile, and the events that tell a long think from a
             # stalled stream.
-            request["reasoning"] = {"effort": effort, "summary": "auto"}
+            request["reasoning"] = {"effort": effort, "summary": settings.responses_reasoning_summary}
         elif self._via_openrouter() and _router_effort(reasoning_effort):
             request["reasoning"] = {"effort": _router_effort(reasoning_effort)}
 
