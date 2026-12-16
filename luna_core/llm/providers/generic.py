@@ -533,8 +533,13 @@ class _ResponsesUsage:
         self.total_tokens = getattr(usage, "total_tokens", 0)
         details = getattr(usage, "input_tokens_details", None)
         cached = getattr(details, "cached_tokens", None) if details else None
+        # Tokens written to the cache, billed above plain input; the SDK may
+        # not model the field yet, so it is read from the extras too.
+        written = getattr(details, "cache_write_tokens", None) if details else None
+        if written is None and details is not None:
+            written = (getattr(details, "model_extra", None) or {}).get("cache_write_tokens")
         self.prompt_tokens_details = type(
-            "_D", (), {"cached_tokens": cached}
+            "_D", (), {"cached_tokens": cached, "cache_write_tokens": written}
         )()
 
 
@@ -649,6 +654,44 @@ def _openai_effort(model: str | None, effort: str | None) -> str | None:
     return "high" if effort in ("xhigh", "max") else effort
 
 
+_GPT_VERSION = re.compile(r"^gpt-(\d+)(?:\.(\d+))?")
+
+
+def _takes_cache_breakpoints(model: str | None) -> bool:
+    """Whether an OpenAI model takes explicit prompt-cache breakpoints: gpt-5.6
+    and every later gpt. On these the implicit cache only matches the whole
+    previous request, so a prefix shared by many requests is cached only
+    where a breakpoint marks it."""
+    found = _GPT_VERSION.match((model or "").lower())
+    if not found:
+        return False
+    return (int(found.group(1)), int(found.group(2) or 0)) >= (5, 6)
+
+
+def _system_as_developer_items(system: str, ttl: str) -> list[dict[str, Any]]:
+    """The system prompt as the developer messages that open ``input``. The
+    stable part — the agent's role and instructions, the same in every
+    conversation — ends in a cache breakpoint, so every conversation reads it
+    from the cache; the host's context (this user's state, which changes
+    between turns) follows in a message of its own, after the mark, where a
+    change in it never spoils the stable part's cache. Top-level
+    ``instructions`` cannot carry a breakpoint."""
+    stable, _, context = system.partition(SYSTEM_CONTEXT_SPLIT)
+    items: list[dict[str, Any]] = []
+    if stable.strip():
+        items.append({
+            "role": "developer",
+            "content": [{
+                "type": "input_text",
+                "text": stable,
+                "prompt_cache_breakpoint": {"mode": "explicit", "ttl": ttl},
+            }],
+        })
+    if context.strip():
+        items.append({"role": "developer", "content": [{"type": "input_text", "text": context}]})
+    return items
+
+
 def _router_effort(effort: str | None) -> str | None:
     """The agent's reasoning effort for OpenRouter's unified ``reasoning``
     field, which every reasoning model behind it takes; None to send nothing."""
@@ -730,6 +773,7 @@ class GenericProvider(StreamingTurnProvider):
         reasoning_effort: str | None = None,
         context_policy: ContextPolicy | None = None,  # no such lever here
     ) -> list[dict[str, Any]]:
+        split_system = system
         system = system.replace(SYSTEM_CONTEXT_SPLIT, "\n\n") if system else system
         # Chat-completions has nothing tied to local time; only the Responses
         # path (its web search) uses ``timezone``.
@@ -741,7 +785,7 @@ class GenericProvider(StreamingTurnProvider):
         if _needs_responses(model or self._default_model, tools, builtin_tools, reasoning_effort):
             return await self._complete_via_responses(
                 messages=messages,
-                system=system,
+                system=split_system,
                 tools=tools,
                 model=model,
                 run_id=run_id,
@@ -1063,14 +1107,23 @@ class GenericProvider(StreamingTurnProvider):
         call_index: dict[str, int] = {}
 
         image_urls = await self._resolve_image_urls(messages, image_resolver)
+        request_model = model or self._default_model
+        developer: list[dict[str, Any]] = []
+        if (
+            system
+            and settings.responses_cache_breakpoints
+            and not self._via_openrouter()
+            and _takes_cache_breakpoints(request_model)
+        ):
+            developer = _system_as_developer_items(system, settings.responses_stable_cache_ttl)
         request: dict[str, Any] = {
-            "model": model or self._default_model,
-            "input": _canonical_to_responses_input(messages, image_urls or None),
+            "model": request_model,
+            "input": developer + _canonical_to_responses_input(messages, image_urls or None),
             "tools": _tools_to_responses(tools, builtin_tools, timezone=timezone),
             "stream": True,
         }
-        if system:
-            request["instructions"] = system
+        if system and not developer:
+            request["instructions"] = system.replace(SYSTEM_CONTEXT_SPLIT, "\n\n")
         if request["tools"]:
             request["tool_choice"] = "auto"
         effort = _openai_effort(request["model"], reasoning_effort)

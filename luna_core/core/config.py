@@ -100,6 +100,13 @@ class Settings(BaseSettings):
     # seconds), and none runs past the cap: see LLMStreamStalled.
     llm_stream_idle_seconds: float = 60.0
     llm_call_max_seconds: float = 480.0
+    # OpenAI models that take explicit prompt-cache breakpoints (gpt-5.6 and
+    # later) get the system prompt as developer messages, its stable part
+    # marked to be cached across conversations. Off: the system goes as
+    # top-level ``instructions``, which no breakpoint can mark. The stable
+    # part's cache lives this long ("30m" or "12h").
+    responses_cache_breakpoints: bool = True
+    responses_stable_cache_ttl: str = "12h"
     # Per-agent cap on a run's tool-calling rounds, as JSON {"agent name": N};
     # an agent not named keeps MAX_TOOL_ITERATIONS. A review that writes many
     # cards and reads many fiches needs more rounds than a chat turn.
