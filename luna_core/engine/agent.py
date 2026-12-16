@@ -95,6 +95,44 @@ def _after_words(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+_REPLY_READ = (
+    "Your message beside the approval card was read by the user as your reply to them. From here say only "
+    "what these results change for them, in a line — or nothing — never that reply again, whole or in part."
+)
+
+
+def _after_reply(results: list[dict[str, Any]], decisions: dict[str, Any]) -> list[dict[str, Any]]:
+    """The decided calls of a turn whose words the user already read beside
+    the cards: what failed as it ran is fixed with no new words, and the last
+    result that ran says the reply is given. Resumed without it, a mentor
+    whose approved call was followed by two more wrote its whole answer
+    again. A card turned down is left as it is: what the user wrote in it is
+    new and is answered — and then no result says the reply is given."""
+    rejected = {
+        tid for tid, d in decisions.items() if getattr(d, "status", None) == ToolApprovalStatus.rejected.value
+    }
+    ran = [b for b in results if b.get("tool_use_id") not in rejected]
+    fixed = iter(_after_words(ran))
+    out = [b if b.get("tool_use_id") in rejected else next(fixed) for b in results]
+    if any(getattr(decisions[t], "reason", None) for t in rejected):
+        return out
+    for i in range(len(out) - 1, -1, -1):
+        block = out[i]
+        content = block.get("content")
+        if (block.get("type") != "tool_result" or block.get("is_error") or block.get("tool_use_id") in rejected
+                or not isinstance(content, str)):
+            continue
+        try:
+            parsed = json.loads(content)
+        except (TypeError, ValueError):
+            parsed = None
+        note = (json.dumps({**parsed, "reply_already_read": _REPLY_READ}, default=str)
+                if isinstance(parsed, dict) else f"{content}\n{_REPLY_READ}")
+        out[i] = {**block, "content": note}
+        break
+    return out
+
+
 class _SilentIO:
     """An IO that streams nothing and keeps nothing: the resend of failed
     calls is read whole when it is back, and only its calls are kept."""
@@ -345,6 +383,7 @@ class AgentRunner:
         attachments: list[dict[str, Any]] | None = None,
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
+        spoke: bool = False,
     ) -> dict[str, Any] | str | SuspendedForApproval:
         # Every model call of this run is ledgered under the agent's name.
         with usage_context(agent_name=agent.name):
@@ -357,6 +396,7 @@ class AgentRunner:
                 attachments=attachments,
                 image_resolver=image_resolver,
                 context_policy=context_policy,
+                spoke=spoke,
             )
 
     async def _run(
@@ -376,6 +416,7 @@ class AgentRunner:
         attachments: list[dict[str, Any]] | None = None,
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
+        spoke: bool = False,
     ) -> dict[str, Any] | str | SuspendedForApproval:
         # ----- prepare tools ------------------------------------------------
         llm_tools, system_by_name = await self._resolve_tools(
@@ -456,8 +497,9 @@ class AgentRunner:
         # Whether the user already read words of this turn: a call that failed
         # beside them is sent again with no new words, and the message the
         # cards need is then the one already on screen — asking again for
-        # «the whole of it» put the same answer before them twice.
-        said = False
+        # «the whole of it» put the same answer before them twice. A turn
+        # resumed after its cards were decided has spoken already (``spoke``).
+        said = spoke
         # Calls of this turn that failed and were not sent again, by tool.
         unsettled: dict[str, str] = {}
         for iteration in range(max_iterations):
@@ -1209,6 +1251,11 @@ class AgentRunner:
                 already_ran=already_ran,
             )
         )
+        # The words beside the cards were the reply: the decided calls come
+        # back saying so, and the loop knows the turn has spoken.
+        spoke = _has_words(history[-1].get("content") or [])
+        if spoke:
+            tool_result_blocks = _after_reply(tool_result_blocks, decisions)
         await emitter.save_message(
             node_id=node_id,
             role=AgentMessageRole.user,
@@ -1238,6 +1285,7 @@ class AgentRunner:
             approval_enabled=True,
             image_resolver=image_resolver,
             context_policy=context_policy,
+            spoke=spoke,
         )
 
     async def compact(
