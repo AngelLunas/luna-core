@@ -50,6 +50,7 @@ from luna_core.llm.base import (
     abort_key,
     delta_event_id,
     inflight_meta_key,
+    key_sorted,
     stream_key,
 )
 from luna_core.llm.providers._turn import (
@@ -194,7 +195,7 @@ def _canonical_to_openai_messages(
                             "type": "function",
                             "function": {
                                 "name": block.get("name"),
-                                "arguments": json.dumps(block.get("input", {})),
+                                "arguments": json.dumps(key_sorted(block.get("input", {}))),
                             },
                         }
                     )
@@ -394,7 +395,7 @@ def _canonical_to_responses_input(
                         "type": "function_call",
                         "call_id": b.get("id"),
                         "name": b.get("name"),
-                        "arguments": json.dumps(b.get("input", {}), default=str),
+                        "arguments": json.dumps(key_sorted(b.get("input", {})), default=str),
                     }
                     items.append(call)
         elif role == "system":

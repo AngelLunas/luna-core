@@ -46,6 +46,7 @@ from luna_core.llm.base import (
     abort_key,
     delta_event_id,
     inflight_meta_key,
+    key_sorted,
     stream_key,
 )
 from luna_core.llm.providers._turn import (
@@ -469,7 +470,7 @@ def _canonical_to_anthropic_messages(
                             "type": "tool_use",
                             "id": b.get("id"),
                             "name": b.get("name"),
-                            "input": b.get("input", {}) or {},
+                            "input": key_sorted(b.get("input", {}) or {}),
                         }
                     )
             if parts:

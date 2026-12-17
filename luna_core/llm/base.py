@@ -198,6 +198,20 @@ def run_state_key(run_id: uuid.UUID | str) -> str:
     return f"run_state:{run_id}"
 
 
+def key_sorted(value: Any) -> Any:
+    """A tool call's input with every object's keys in one order. The input is
+    stored as JSONB, which reorders keys, so the call the model just wrote and
+    the same call read back on the next turn rendered differently: the prompt
+    cache matched up to the turn's first tool call and paid the rest again.
+    Rendered sorted both times, a turn's history is the same text the next
+    turn sends."""
+    if isinstance(value, dict):
+        return {k: key_sorted(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [key_sorted(v) for v in value]
+    return value
+
+
 __all__ = [
     "AbortSignalError",
     "BaseLLMProvider",
@@ -208,6 +222,7 @@ __all__ = [
     "abort_key",
     "delta_event_id",
     "inflight_meta_key",
+    "key_sorted",
     "run_state_key",
     "stream_key",
 ]

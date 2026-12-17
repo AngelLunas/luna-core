@@ -46,6 +46,7 @@ from luna_core.llm.base import (
     abort_key,
     delta_event_id,
     inflight_meta_key,
+    key_sorted,
     stream_key,
 )
 from luna_core.engine.emitter import publish_run_event
@@ -1076,7 +1077,7 @@ class _TurnState:
                         "type": "tool_use",
                         "id": block.get("id"),
                         "name": _strip_tool_prefix(block.get("name", "")),
-                        "input": block.get("input", {}) or {},
+                        "input": key_sorted(block.get("input", {}) or {}),
                     }
                 )
             elif btype in ("web_search_call", "web_fetch_call"):
