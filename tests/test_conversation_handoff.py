@@ -410,3 +410,46 @@ async def test_the_resolver_picks_when_the_asking_agent_is_gone_or_unknown():
     db = _Db({"onboarding": onboarding})
     assert await _resuming_agent(resolver, db, SimpleNamespace(), "retired") is onboarding
     assert await _resuming_agent(resolver, db, SimpleNamespace(), None) is onboarding
+
+
+@pytest.mark.asyncio
+async def test_the_agent_handed_the_turn_reads_its_own_turn_context(monkeypatch):
+    """The user's message carries the context built for the agent that took
+    it; the doctor handed the turn reads its own (its case, the grow's moving
+    state) in the hop's last message, before the note — never stored."""
+    from luna_core.routers import conversations
+
+    orch, doctor = _Agent("orchestrator"), _Agent("doctor")
+    seq = [doctor, doctor]
+    notes: list = []
+    asked: list = []
+
+    async def background(_db, _agent):
+        return True
+
+    async def last(_db, _cid):
+        return 10
+
+    async def silent(_db, _cid, _since):
+        return False
+
+    async def turn_context(_db, _conversation, agent, *, query=None):
+        asked.append((agent.name, query))
+        return f"[CASO] for {agent.name}"
+
+    async def send(**kw):
+        notes.append(kw.get("trailing_note"))
+        return "answer"
+
+    async def resolver(_db, _convo):
+        return seq.pop(0)
+
+    monkeypatch.setattr(conversations, "_reads_preamble_as_background", background)
+    monkeypatch.setattr(conversations, "_last_sequence", last)
+    monkeypatch.setattr(conversations, "_said_nothing", silent)
+    request = _request(SimpleNamespace(send=send), resolver)
+    request.app.state.chat_turn_context_provider = turn_context
+    await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x",
+                           query="¿qué tiene mi planta?")
+    assert asked == [("doctor", "¿qué tiene mi planta?")]
+    assert notes[0].startswith("[CASO] for doctor\n\n[From the app, not from the grower]")

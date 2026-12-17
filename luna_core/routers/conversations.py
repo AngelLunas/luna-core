@@ -967,6 +967,20 @@ async def _follow_handoffs(
         )
         nudged = await _reads_preamble_as_background(db, next_agent)
         since = await _last_sequence(db, conversation.id) if nudged else None
+        # The receiving agent's own turn context: the user's message carries
+        # the one built for the agent that took it, and the host's per-turn
+        # blocks differ by agent (a doctor's case, the grow's moving state). It
+        # rides this hop's last message with the note and is never stored —
+        # the next user turn carries its own.
+        context = (
+            await _turn_context_block(request, db, conversation, next_agent, query=query)
+            if nudged else None
+        )
+
+        def _note(again: bool = False) -> str:
+            note = handoff_note(next_agent, again=again)
+            return f"{context['context']}\n\n{note}" if context else note
+
         try:
             next_result = await runner.send(
                 agent=next_agent,
@@ -980,7 +994,7 @@ async def _follow_handoffs(
                     request, db, conversation, next_agent, user_id
                 ),
                 context_policy=await _context_policy(request, db, next_agent),
-                **({"trailing_note": handoff_note(next_agent)} if nudged else {}),
+                **({"trailing_note": _note()} if nudged else {}),
             )
             # A continuation that wrote nothing and called nothing leaves the
             # grower looking at the previous agent's goodbye: once more.
@@ -1002,7 +1016,7 @@ async def _follow_handoffs(
                         request, db, conversation, next_agent, user_id
                     ),
                     context_policy=await _context_policy(request, db, next_agent),
-                    trailing_note=handoff_note(next_agent, again=True),
+                    trailing_note=_note(again=True),
                 )
         except Exception:  # noqa: BLE001 — the turn before it is saved; a failed hop is not a failed send
             # The user's message and the last agent's reply are already in the
