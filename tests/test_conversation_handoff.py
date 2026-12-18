@@ -173,7 +173,8 @@ async def test_an_openai_agent_gets_the_note_as_the_last_message_and_claude_does
         await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x")
         assert len(notes) == 1
         if wants_note:
-            assert notes[0].startswith("[From the app, not from the grower]")
+            assert notes[0].startswith("[HANDOFF]")  # the preamble rides the note
+            assert "[From the app, not from the grower]" in notes[0]
             assert "Write your message to the grower now" in notes[0]
         else:
             assert notes[0] is None
@@ -214,14 +215,15 @@ async def test_a_silent_continuation_is_tried_once_more(monkeypatch):
     assert "Your previous attempt wrote nothing" in notes[1]
 
 
-def test_the_note_is_never_stored_and_rides_last():
-    """The runner appends it to the input only, after the stored history."""
+def test_the_note_is_stored_as_context_and_rides_last():
+    """Stored as a context block (clients show none) and appended last: the
+    next turn's history is the one this hop sent, so the prompt cache holds."""
     import inspect
 
     from luna_core.engine.chat import ChatRunner
 
     src = inspect.getsource(ChatRunner.send)
-    assert "history.append" in src and "save_message" not in src
+    assert "history.append" in src and "save_message" in src and '"type": "context"' in src
 
 
 @pytest.mark.asyncio
@@ -452,4 +454,39 @@ async def test_the_agent_handed_the_turn_reads_its_own_turn_context(monkeypatch)
     await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x",
                            query="¿qué tiene mi planta?")
     assert asked == [("doctor", "¿qué tiene mi planta?")]
-    assert notes[0].startswith("[CASO] for doctor\n\n[From the app, not from the grower]")
+    assert notes[0].startswith("[CASO] for doctor\n\n[HANDOFF]")
+    assert "[From the app, not from the grower]" in notes[0]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_reads_the_note_keeps_its_system_prompt(monkeypatch):
+    """The preamble in the system prompt changed it for the hop alone: the next
+    turn's prompt differed before the whole history, which was cached again."""
+    from luna_core.routers import conversations
+
+    orch, doctor = _Agent("orchestrator"), _Agent("doctor")
+    seq = [doctor, doctor]
+    prompts: list = []
+
+    async def background(_db, _agent):
+        return True
+
+    async def last(_db, _cid):
+        return 10
+
+    async def silent(_db, _cid, _since):
+        return False
+
+    async def send(**kw):
+        prompts.append(kw["system_prompt"])
+        return "answer"
+
+    async def resolver(_db, _convo):
+        return seq.pop(0)
+
+    monkeypatch.setattr(conversations, "_reads_preamble_as_background", background)
+    monkeypatch.setattr(conversations, "_last_sequence", last)
+    monkeypatch.setattr(conversations, "_said_nothing", silent)
+    request = _request(SimpleNamespace(send=send), resolver)
+    await _follow_handoffs(object(), request, SimpleNamespace(id=uuid.uuid4()), None, uuid.uuid4(), orch, "x")
+    assert prompts == ["x"]

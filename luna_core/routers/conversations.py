@@ -942,11 +942,13 @@ async def _follow_handoffs(
     agent answers in the same request. Stops when the agent stabilises, the turn
     suspends for approval, or the hop cap is hit.
 
-    Each continuation turn gets the handoff preamble appended to its system
-    prompt: the receiving agent's transcript ends with the *previous* agent's
-    transfer call, and without an explicit "you are the new agent now — carry
-    on with the pending request" models routinely keep narrating the old
-    agent's voice ("I'll pass you to the doctor") instead of answering."""
+    Each continuation turn gets the handoff preamble: the receiving agent's
+    transcript ends with the *previous* agent's transfer call, and without an
+    explicit "you are the new agent now — carry on with the pending request"
+    models routinely keep narrating the old agent's voice ("I'll pass you to
+    the doctor") instead of answering. It rides the system prompt, or — for a
+    model that reads a system preamble as background — the hop's stored note,
+    which keeps the system prompt every later turn is cached behind."""
     runner = _chat_runner(request)
     resolver = _agent_resolver(request)
     io = ConversationIO(db, redis, conversation.id) if redis is not None else None
@@ -962,24 +964,28 @@ async def _follow_handoffs(
             request, db, conversation, next_agent, query
         )
         preamble = handoff_preamble(next_agent)
-        system_prompt = (
-            f"{system_prompt}\n\n{preamble}" if system_prompt else preamble
-        )
         nudged = await _reads_preamble_as_background(db, next_agent)
+        if not nudged:
+            system_prompt = (
+                f"{system_prompt}\n\n{preamble}" if system_prompt else preamble
+            )
         since = await _last_sequence(db, conversation.id) if nudged else None
-        # The receiving agent's own turn context: the user's message carries
-        # the one built for the agent that took it, and the host's per-turn
-        # blocks differ by agent (a doctor's case, the grow's moving state). It
-        # rides this hop's last message with the note and is never stored —
-        # the next user turn carries its own.
+        # A model that reads the note gets the preamble in it, with its own
+        # turn context — the user's message carries the one built for the
+        # agent that took it, and the host's per-turn blocks differ by agent
+        # (a doctor's case, the grow's moving state). The note is stored as the
+        # hop's context (clients show none): the system prompt stays the one
+        # every later turn sends, and the history the next turn reads is the
+        # one this hop sent — both are cached prefixes.
         context = (
             await _turn_context_block(request, db, conversation, next_agent, query=query)
             if nudged else None
         )
 
         def _note(again: bool = False) -> str:
-            note = handoff_note(next_agent, again=again)
-            return f"{context['context']}\n\n{note}" if context else note
+            parts = [context["context"]] if context else []
+            parts += [preamble, handoff_note(next_agent, again=again)]
+            return "\n\n".join(parts)
 
         try:
             next_result = await runner.send(

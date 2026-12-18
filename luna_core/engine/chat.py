@@ -356,7 +356,7 @@ class ChatRunner:
         ``SuspendedForApproval`` — resume via :meth:`resume`.
 
         ``trailing_note`` (continuation only) rides as the last message of
-        the input and is never stored.
+        the input, stored as a context block clients do not show.
 
         ``context_policy`` bounds what the model is sent (see
         ``luna_core.llm.context``). When the last call of the conversation
@@ -375,9 +375,14 @@ class ChatRunner:
             )
         history = _close_orphan_calls([_canonical(row) for row in rows])
         if trailing_note and new_message is None and not attachments:
-            # Sent as the input's last message and never stored: a nudge for
-            # the continuation turn (see routers.conversations._follow_handoffs).
-            history.append({"role": "user", "content": [{"type": "text", "text": trailing_note}]})
+            # The continuation turn's note (routers.conversations._follow_handoffs),
+            # the input's last message — stored as a context block, which
+            # clients do not show: a note sent and not kept made the next
+            # turn's history differ from this one's, and the prompt cache wrote
+            # everything after it again.
+            note = [{"type": "context", "context": trailing_note}]
+            await io.save_message(_CHAT_NODE, AgentMessageRole.user, note)
+            history.append({"role": "user", "content": note})
         return await self._runner.run(
             agent=agent,
             history=history,
