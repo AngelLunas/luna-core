@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import uuid
+from collections.abc import Collection
 from types import SimpleNamespace
 from dataclasses import dataclass, field
 from typing import Any
@@ -384,7 +385,14 @@ class AgentRunner:
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
         spoke: bool = False,
+        tool_names: Collection[str] | None = None,
+        deferred_names: Collection[str] | None = None,
     ) -> dict[str, Any] | str | SuspendedForApproval:
+        """``tool_names`` offers only those of the agent's tools in this run
+        (None: every one it is granted), and ``deferred_names`` says which of
+        them load on demand here instead of the grants' own choice — a host
+        that runs one agent in passes with different jobs sends each pass
+        only the tools its job uses."""
         # Every model call of this run is ledgered under the agent's name.
         with usage_context(agent_name=agent.name):
             return await self._run(
@@ -397,6 +405,8 @@ class AgentRunner:
                 image_resolver=image_resolver,
                 context_policy=context_policy,
                 spoke=spoke,
+                tool_names=tool_names,
+                deferred_names=deferred_names,
             )
 
     async def _run(
@@ -417,10 +427,16 @@ class AgentRunner:
         image_resolver: Any | None = None,
         context_policy: ContextPolicy | None = None,
         spoke: bool = False,
+        tool_names: Collection[str] | None = None,
+        deferred_names: Collection[str] | None = None,
     ) -> dict[str, Any] | str | SuspendedForApproval:
         # ----- prepare tools ------------------------------------------------
+        # A pass's own tool set, only when the host gives one.
+        narrowed = {
+            k: v for k, v in (("tool_names", tool_names), ("deferred_names", deferred_names)) if v is not None
+        }
         llm_tools, system_by_name = await self._resolve_tools(
-            db, agent.id, context_tool_names
+            db, agent.id, context_tool_names, **narrowed
         )
         # Per-agent set of tool names that require human approval before they
         # run. Only consulted when the caller opts in (chat); empty otherwise,
@@ -1361,12 +1377,20 @@ class AgentRunner:
         db: AsyncSession,
         agent_id: uuid.UUID,
         context_tool_names: list[str] | None,
+        *,
+        tool_names: Collection[str] | None = None,
+        deferred_names: Collection[str] | None = None,
     ) -> tuple[list[LLMToolDefinition], dict[str, SystemTool]]:
         """Assemble the agent's advertised tool list + the name→system-tool map
         the dispatcher uses. Context and catalog system tools are advertised
         first and win name collisions over MCP tools (the dispatcher checks the
-        registry before the MCP client)."""
+        registry before the MCP client). ``tool_names`` narrows it to those of
+        the agent's tools (a tool outside it is neither offered nor run);
+        ``deferred_names`` replaces the grants' choice of what loads on demand."""
         allowed_names = await self._allowed_tool_names(db, agent_id)
+        if tool_names is not None:
+            only = set(tool_names)
+            allowed_names = only if allowed_names is None else allowed_names & only
 
         catalog_tools = self._system_tools.list_catalog()
         if allowed_names is not None:
@@ -1378,7 +1402,10 @@ class AgentRunner:
         if allowed_names is not None:
             mcp_tools = [t for t in mcp_tools if t.name in allowed_names]
 
-        deferred = await self._deferred_tool_names(db, agent_id)
+        deferred = (
+            set(deferred_names) if deferred_names is not None
+            else await self._deferred_tool_names(db, agent_id)
+        )
         llm_tools = [
             *(_system_to_llm_tool(t) for t in context_tools),
             *(_system_to_llm_tool(t, deferred=t.name in deferred) for t in catalog_tools),
