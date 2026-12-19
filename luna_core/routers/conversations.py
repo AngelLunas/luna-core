@@ -48,6 +48,8 @@ from luna_core.core.config import settings
 from luna_core.core.security import decode_access_token
 from luna_core.engine.agent import SuspendedForApproval
 from luna_core.engine.chat import ChatRunner, ConversationIO
+from luna_core.engine.client_view import history_for_client
+from luna_core.mcp.system_tools import get_default_registry
 from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT, AbortSignalError, abort_key
 from luna_core.llm.context import ContextPolicy
 from luna_core.engine.websocket import WebSocketManager
@@ -333,13 +335,21 @@ async def delete(
     "/{conversation_id}/messages", response_model=list[ConversationMessageRead]
 )
 async def messages(
-    conversation_id: uuid.UUID, db: DBSession, user: CurrentUser
+    conversation_id: uuid.UUID, request: Request, db: DBSession, user: CurrentUser
 ) -> list[ConversationMessageRead]:
+    """The conversation's messages as a client reads them: a tool result
+    whose tool has a ``client_view`` comes as that view (the model read it
+    whole)."""
     try:
         rows = await list_messages(db, conversation_id, user_id=user.id)
     except ConversationNotFound as exc:
         raise _not_found(conversation_id) from exc
-    return [ConversationMessageRead.model_validate(m) for m in rows]
+    reads = [ConversationMessageRead.model_validate(m) for m in rows]
+    runner = getattr(request.app.state, "chat_runner", None)
+    registry = getattr(runner, "system_tools", None) or get_default_registry()
+    for read, content in zip(reads, history_for_client([r.content for r in reads], registry.get)):
+        read.content = content
+    return reads
 
 
 # --- turn (one assistant message) ---

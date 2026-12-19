@@ -94,6 +94,13 @@ class SystemTool:
     # It must give the same result each time for the same input: it runs
     # again on resume, so an approved call is never mistaken for an edited one.
     expand_input: Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    # What a client may read of the call's result: ``client_view(content)``
+    # takes the result as the model read it and returns what the live
+    # stream's preview and the conversation's history hand a client instead.
+    # For a result that carries what is the host's alone (a private corpus,
+    # its own method): the model still reads it whole. None: a client reads
+    # what the model read. A view that raises hands the client nothing.
+    client_view: Callable[[Any], Any] | None = None
 
 
 class SystemToolRegistry:

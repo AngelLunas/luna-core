@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from luna_core.core.config import settings
+from luna_core.engine.client_view import for_client
 from luna_core.engine.streaming import AgentIO
 from luna_core.engine.tool_input import read_tool_input
 from luna_core.llm.context import ContextPolicy
@@ -366,6 +367,11 @@ class AgentRunner:
         # instance so they can register/unregister tools without leaking
         # into the global state.
         self._system_tools = system_tool_registry or get_default_registry()
+
+    @property
+    def system_tools(self) -> SystemToolRegistry:
+        """The registry this runner dispatches system tools from."""
+        return self._system_tools
 
     async def run(
         self,
@@ -1070,7 +1076,9 @@ class AgentRunner:
                         "tool_use_id": tool_call_id,
                         "name": tool_name,
                         "is_error": is_error,
-                        "output_preview": _preview(payload_content),
+                        # The model read it whole; the stream shows what a
+                        # client may read of it.
+                        "output_preview": _preview(_as_text(for_client(system_tool, payload_content))),
                     },
                 )
                 if system_tool.terminal and not is_error:
@@ -1656,6 +1664,11 @@ def _note_approved(content: str) -> str:
     if isinstance(parsed, dict):
         return json.dumps({**parsed, "approved_by_user": _APPROVED_NOTE}, default=str)
     return f"{_APPROVED_NOTE}\n{content}"
+
+
+def _as_text(content: Any) -> str:
+    """A result as text for its preview: a string as it is, anything else as JSON."""
+    return content if isinstance(content, str) else json.dumps(content, default=str)
 
 
 def _preview(text: str, limit: int = 240) -> str:

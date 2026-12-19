@@ -327,6 +327,12 @@ class ChatRunner:
             llm_router, mcp_client, system_tool_registry=system_tool_registry
         )
 
+    @property
+    def system_tools(self) -> SystemToolRegistry:
+        """The registry this runner's turns dispatch system tools from — what
+        the conversation's history reads each result's client view from."""
+        return self._runner.system_tools
+
     async def send(
         self,
         *,
