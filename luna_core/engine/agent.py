@@ -176,6 +176,12 @@ def _settle(unsettled: dict[str, str], tool_uses: list[dict[str, Any]], results:
             unsettled.pop(name, None)
 
 
+def _failed_beside(tool_uses: list[dict[str, Any]], unsettled: dict[str, str]) -> bool:
+    """Whether a call of this message failed and comes back: the words written
+    beside it are the reply it was meant to travel with."""
+    return any(tu.get("name", "") in unsettled for tu in tool_uses)
+
+
 def _retry_cue(unsettled: dict[str, str]) -> dict[str, Any]:
     """What the model reads when its turn would end with a call that failed
     and was never sent again: the error told it to fix and resend, and a
@@ -215,6 +221,15 @@ _SHOWN_WITH_WORDS = (
     "reads right above it."
 )
 _WORDS_BESIDE_CALL = "Write now, in the user's language, that message. Text only — no tool calls."
+
+
+# Added to either cue when the model wrote something earlier in the turn: only
+# it can tell a line on what it was about to look at from its reply.
+_AFTER_EARLIER_WORDS = (
+    " What you wrote earlier in this turn is already on their screen. A line on what you were "
+    "about to look at or do is not your reply: write the reply now, whole. Only if the whole "
+    "reply is already there, do not say it again: one sentence on what comes with it."
+)
 
 
 def _has_words(blocks: list[dict[str, Any]]) -> bool:
@@ -521,7 +536,12 @@ class AgentRunner:
         # cards need is then the one already on screen — asking again for
         # «the whole of it» put the same answer before them twice. A turn
         # resumed after its cards were decided has spoken already (``spoke``).
+        # ``said`` is any words of the turn; ``replied``, only those that stood
+        # beside a call that failed or were read beside decided cards. A line
+        # before a round of reads is words and not a reply: a card put up
+        # after it still needs one.
         said = spoke
+        replied = spoke
         # Calls of this turn that failed and were not sent again, by tool.
         unsettled: dict[str, str] = {}
         for iteration in range(max_iterations):
@@ -597,7 +617,7 @@ class AgentRunner:
             messages.append({"role": "assistant", "content": response_blocks})
 
             tool_uses = [b for b in response_blocks if b.get("type") == "tool_use"]
-            spoke_before = said
+            spoke_before, replied_before = said, replied
             said = said or _has_words(response_blocks)
             if not tool_uses:
                 if unsettled:
@@ -652,6 +672,7 @@ class AgentRunner:
                         node_id=node_id,
                     )
                     _settle(unsettled, tool_uses, tool_result_blocks)
+                    replied = replied or (_has_words(response_blocks) and _failed_beside(tool_uses, unsettled))
                     await emitter.save_message(
                         node_id=node_id,
                         role=AgentMessageRole.user,
@@ -662,13 +683,13 @@ class AgentRunner:
                 # An approval request never reaches the user without words:
                 # when the model went straight to its gated calls, it is asked
                 # once for the message the user reads beside them.
-                if not _has_words(response_blocks) and not spoke_before:
+                if not _has_words(response_blocks) and not replied_before:
                     await self._words_beside(
                         agent=agent,
                         messages=messages,
                         tool_uses=tool_uses,
                         result=_AWAITING_APPROVAL,
-                        cue=_WORDS_BESIDE_APPROVAL,
+                        cue=_WORDS_BESIDE_APPROVAL + (_AFTER_EARLIER_WORDS if spoke_before else ""),
                         system=resolved_system,
                         tools=llm_tools,
                         scope_id=scope_id,
@@ -723,13 +744,14 @@ class AgentRunner:
                 for tu in tool_uses
                 if (tool := system_by_name.get(tu.get("name", ""))) is not None and tool.words_cue
             ]
-            if cues and not _has_words(response_blocks) and not spoke_before:
+            if cues and not _has_words(response_blocks) and not replied_before:
                 words = await self._words_beside(
                     agent=agent,
                     messages=messages,
                     tool_uses=tool_uses,
                     result=_SHOWN_WITH_WORDS,
-                    cue=" ".join(dict.fromkeys(cues)) + " " + _WORDS_BESIDE_CALL,
+                    cue=" ".join(dict.fromkeys(cues)) + " " + _WORDS_BESIDE_CALL
+                    + (_AFTER_EARLIER_WORDS if spoke_before else ""),
                     system=resolved_system,
                     tools=llm_tools,
                     scope_id=scope_id,
@@ -755,6 +777,7 @@ class AgentRunner:
             if _has_words(response_blocks):
                 tool_result_blocks = _after_words(tool_result_blocks)
             _settle(unsettled, tool_uses, tool_result_blocks)
+            replied = replied or (_has_words(response_blocks) and _failed_beside(tool_uses, unsettled))
 
             # How the turn ends: a terminal system tool hands control back to
             # whoever injected it, with its arguments; a quiet message is the
