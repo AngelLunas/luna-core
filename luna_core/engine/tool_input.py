@@ -107,6 +107,22 @@ def _walk(value: Any, schema: dict[str, Any], path: str, problems: list[str]) ->
     return value
 
 
+def _off_list(value: Any, schema: dict[str, Any], path: str, problems: list[str]) -> None:
+    """Each value outside the closed list its field takes, with the list: a
+    model that called a tool without its definition loaded can only guess it."""
+    allowed = (schema or {}).get("enum")
+    if allowed and value is not None and not isinstance(value, (dict, list)) and value not in allowed:
+        problems.append(f"`{path}` does not take {value!r}; it takes one of: {', '.join(str(a) for a in allowed)}")
+    elif isinstance(value, dict):
+        props = (schema or {}).get("properties") or {}
+        for key, item in value.items():
+            if key in props:
+                _off_list(item, props[key], f"{path}.{key}" if path else key, problems)
+    elif isinstance(value, list) and isinstance((schema or {}).get("items"), dict):
+        for i, item in enumerate(value):
+            _off_list(item, schema["items"], f"{path}[{i}]", problems)
+
+
 def read_tool_input(
     tool_input: dict[str, Any], schema: dict[str, Any], *, check_required: bool = True,
     check_unknown: bool = False,
@@ -128,4 +144,8 @@ def read_tool_input(
         for name in value:
             if name not in props:
                 problems.append(f"`{name}` is not a field of this tool (it takes: {', '.join(props)})")
+    if check_unknown:
+        # Approved with a value its tool refuses, the act fails after the
+        # user's yes and comes back as another card for the same thing.
+        _off_list(value, schema or {}, "", problems)
     return value, problems
