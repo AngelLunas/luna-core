@@ -60,6 +60,7 @@ from luna_core.llm.providers._turn import (
     _data_url_to_image_block,
     _MediaLabels,
     _media_note,
+    _tool_images,
     compaction_text,
 )
 from luna_core.llm.context import ContextPolicy, compaction_block
@@ -418,6 +419,15 @@ def _canonical_to_anthropic_messages(
                     "tool_use_id": b.get("tool_use_id"),
                     "content": _tool_result_content(b.get("content")),
                 }
+                shown = _tool_images(b, image_urls)
+                if shown:
+                    body: list[dict[str, Any]] = [{"type": "text", "text": item["content"]}]
+                    for note, url in shown:
+                        image = _data_url_to_image_block(url) if url else None
+                        body.append({"type": "text", "text": note})
+                        if image is not None:
+                            body.append(image)
+                    item["content"] = body
                 if b.get("is_error"):
                     item["is_error"] = True
                 parts.append(item)

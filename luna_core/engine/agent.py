@@ -49,6 +49,7 @@ from luna_core.llm.router import LLMRouter
 from luna_core.mcp.client import MCPClient
 from luna_core.mcp.schemas import ToolDefinition as MCPToolDefinition
 from luna_core.mcp.system_tools import SystemTool, SystemToolRegistry, get_default_registry
+from luna_core.mcp.system_tools.registry import TOOL_IMAGES
 from luna_core.models.agent import Agent, AgentOperation, AgentSystemToolGrant
 from luna_core.models.connector import Operation
 from luna_core.models.event import AgentMessageRole, RunEventType
@@ -1077,7 +1078,7 @@ class AgentRunner:
 
             system_tool = system_by_name.get(tool_name)
             if system_tool is not None:
-                payload_content, is_error = await _invoke_system_tool(
+                payload_content, is_error, images = await _invoke_system_tool(
                     system_tool, tool_input, call_context
                 )
                 if edited:
@@ -1089,6 +1090,7 @@ class AgentRunner:
                         "type": "tool_result",
                         "tool_use_id": tool_call_id,
                         "content": payload_content,
+                        **({"images": images} if images else {}),
                         **({"is_error": True} if is_error else {}),
                     }
                 )
@@ -1617,8 +1619,11 @@ async def _invoke_system_tool(
     tool: SystemTool,
     args: dict[str, Any],
     call_context: dict[str, Any],
-) -> tuple[str, bool]:
-    """Run a system tool handler, returning ``(payload_content, is_error)``.
+) -> tuple[str, bool, list[dict[str, Any]]]:
+    """Run a system tool handler, returning ``(payload_content, is_error, images)``.
+
+    ``images`` are the pictures the handler put under ``TOOL_IMAGES``: they
+    leave the text and ride the tool_result block, where a provider shows them.
 
     Agent-visible errors (handler returns an ``{"error": ...}`` dict OR
     raises an exception we treat as a domain error) become tool_result
@@ -1634,16 +1639,24 @@ async def _invoke_system_tool(
         # tool_result the LLM treats as input.
         raise
     except Exception as exc:  # noqa: BLE001 — handler errors are domain errors
-        return f"{type(exc).__name__}: {exc}", True
+        return f"{type(exc).__name__}: {exc}", True, []
+
+    images: list[dict[str, Any]] = []
+    if isinstance(result, dict) and TOOL_IMAGES in result:
+        images = [
+            {"media_id": str(i["media_id"]), "note": str(i.get("note") or "")}
+            for i in result[TOOL_IMAGES] or []
+        ]
+        result = {k: v for k, v in result.items() if k != TOOL_IMAGES}
 
     if isinstance(result, dict) and "error" in result and len(result) == 1:
         # Single-key {error: "..."} is the conventional "soft failure"
         # shape — surface as is_error=True so the agent retries.
-        return str(result["error"]), True
+        return str(result["error"]), True, []
 
     if isinstance(result, str):
-        return result, False
-    return json.dumps(result, default=str), False
+        return result, False, []
+    return json.dumps(result, default=str), False, images
 
 
 _EDITED_NOTE = (

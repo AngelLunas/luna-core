@@ -95,6 +95,21 @@ def _media_note(kind: str, label: str, shown: bool) -> str:
     return f"[{what}: {label} ({shown_text})]" if shown else f"[{what}: {label}]"
 
 
+def _tool_images(
+    block: dict[str, Any], image_urls: dict[str, str] | None
+) -> list[tuple[str, str | None]]:
+    """The pictures a tool handed back with its result, in order: ``(note,
+    url)``. ``note`` is the host's line on what the picture is (its date, its
+    subject); ``url`` is None for one that is not shown — a model that sees no
+    images, or one the resolver no longer gives — and its note says so."""
+    out: list[tuple[str, str | None]] = []
+    for image in block.get("images") or []:
+        url = (image_urls or {}).get(str(image.get("media_id")))
+        note = image.get("note") or "image"
+        out.append((f"[{note} (shown below)]" if url else f"[{note} (not in view)]", url))
+    return out
+
+
 def _context_as_text(block: dict[str, Any]) -> dict[str, Any]:
     """A ``context`` block — host-supplied facts riding a user turn (the
     current time, …), persisted with it but not part of what the user wrote —
@@ -158,23 +173,28 @@ class StreamingTurnProvider:
         videos — for a video the host answers with its poster frame) to a
         renderable URL via the injected resolver. No resolver → empty map
         (text-note path). Each id is resolved once even if it recurs across
-        turns."""
+        turns. The pictures a tool handed back (``images`` of its result) are
+        resolved the same way."""
         if image_resolver is None:
             return {}
         urls: dict[str, str] = {}
         for msg in messages:
             for block in msg.get("content", []) or []:
-                if not isinstance(block, dict) or block.get("type") not in _LABELED_KINDS:
+                if not isinstance(block, dict):
                     continue
-                media_id = block.get("media_id")
-                if media_id is None:
+                if block.get("type") in _LABELED_KINDS:
+                    media_ids = [block.get("media_id")]
+                elif block.get("type") == "tool_result":
+                    media_ids = [i.get("media_id") for i in block.get("images") or []]
+                else:
                     continue
-                key = str(media_id)
-                if key in urls:
-                    continue
-                url = await image_resolver(key)
-                if url:
-                    urls[key] = url
+                for media_id in media_ids:
+                    key = str(media_id)
+                    if media_id is None or key in urls:
+                        continue
+                    url = await image_resolver(key)
+                    if url:
+                        urls[key] = url
         return urls
 
     async def _push_stream(

@@ -57,6 +57,14 @@ the contract.
 """
 
 
+#: A handler hands the model pictures by putting them under this key of the
+#: dict it returns: ``[{"media_id": ..., "note": "photo of 9 Dec, «Mona»"}]``.
+#: They leave the result's text and ride the ``tool_result`` block as
+#: ``images``; the provider shows each one the turn's image resolver gives,
+#: under its note, for as long as the result is in the history.
+TOOL_IMAGES = "tool_images"
+
+
 @dataclass(frozen=True)
 class SystemTool:
     """One registered system tool.
@@ -172,6 +180,7 @@ def get_default_registry() -> SystemToolRegistry:
 
 
 __all__ = [
+    "TOOL_IMAGES",
     "SystemTool",
     "SystemToolHandler",
     "SystemToolRegistry",

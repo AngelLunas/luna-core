@@ -60,6 +60,7 @@ from luna_core.llm.providers._turn import (
     _context_as_text,
     _MediaLabels,
     _media_note,
+    _tool_images,
     compaction_text,
 )
 from luna_core.llm.context import ContextPolicy, compaction_block
@@ -129,10 +130,19 @@ def _canonical_to_openai_messages(
             text_blocks = [b for b in content if b.get("type") == "text"]
             media_blocks = [b for b in content if b.get("type") in _LABELED_KINDS]
             if tool_results:
+                # A tool message carries text only: its pictures follow all the
+                # results, as a user message of their own.
+                handed: list[dict[str, Any]] = []
                 for block in tool_results:
                     payload = block.get("content")
                     if not isinstance(payload, str):
                         payload = json.dumps(payload)
+                    for note, url in _tool_images(block, image_urls):
+                        if url:
+                            handed.append({"type": "text", "text": note})
+                            handed.append({"type": "image_url", "image_url": {"url": url}})
+                        else:
+                            payload = f"{payload}\n{note}"
                     result.append(
                         {
                             "role": "tool",
@@ -140,6 +150,8 @@ def _canonical_to_openai_messages(
                             "content": payload,
                         }
                     )
+                if handed:
+                    result.append({"role": "user", "content": handed})
             if text_blocks or media_blocks:
                 labeled: list[tuple[str, str, str | None]] = []
                 for b in media_blocks:
@@ -352,6 +364,15 @@ def _canonical_to_responses_input(
                     payload = b.get("content")
                     if not isinstance(payload, str):
                         payload = json.dumps(payload, default=str)
+                    shown = _tool_images(b, image_urls)
+                    if any(url for _note, url in shown):
+                        payload = [{"type": "input_text", "text": payload}]
+                        for note, url in shown:
+                            payload.append({"type": "input_text", "text": note})
+                            if url:
+                                payload.append({"type": "input_image", "image_url": url})
+                    elif shown:
+                        payload = "\n".join([payload, *(note for note, _url in shown)])
                     items.append(
                         {
                             "type": "function_call_output",
