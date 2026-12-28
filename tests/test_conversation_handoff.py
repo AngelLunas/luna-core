@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from luna_core.llm.base import AbortSignalError
+
 from luna_core.llm.base import SYSTEM_CONTEXT_SPLIT
 from luna_core.routers.conversations import (
     MAX_HANDOFF_HOPS,
@@ -95,6 +97,23 @@ async def test_a_hop_that_fails_answers_with_the_turn_before_it():
     )
     assert agent is onboarding
     assert result == "the summary"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_a_hop_is_a_stop_and_not_a_failed_hop():
+    onboarding, mentor = _Agent("onboarding"), _Agent("mentor")
+
+    async def resolver(_db, _convo):
+        return mentor
+
+    async def send(**_kw):
+        raise AbortSignalError(uuid.uuid4(), "chat")
+
+    with pytest.raises(AbortSignalError):
+        await _follow_handoffs(
+            None, _request(SimpleNamespace(send=send), resolver), SimpleNamespace(id=uuid.uuid4()),
+            None, uuid.uuid4(), onboarding, "the summary",
+        )
 
 
 @pytest.mark.asyncio

@@ -64,6 +64,7 @@ from luna_core.llm.providers._turn import (
     compaction_text,
 )
 from luna_core.llm.context import ContextPolicy, compaction_block
+from luna_core.llm.stop import ticking
 from luna_core.llm.tool_progress import ToolWriting
 from luna_core.models.event import AgentMessageRole, RunEventType
 from luna_core.services.usage import record_embedding_usage, record_usage, usage_scope
@@ -910,7 +911,17 @@ class GenericProvider(StreamingTurnProvider):
             raise LLMRateLimitError(str(exc)) from exc
 
         try:
-            async for chunk in _watched(stream):
+            events = ticking(_watched(stream))
+            async for chunk in events:
+                # The stop comes first: before any work, and in a silence too.
+                if await redis.exists(a_key):
+                    await events.aclose()
+                    await self._save_partial(
+                        accumulator, run_id, node_id, redis, message_id, build_io
+                    )
+                    raise AbortSignalError(run_id, node_id)
+                if chunk is None:
+                    continue
                 # Usage rides the final chunk (empty choices); capture before
                 # the choices guard skips it.
                 chunk_usage = getattr(chunk, "usage", None)
@@ -919,13 +930,6 @@ class GenericProvider(StreamingTurnProvider):
                 served_tier = getattr(chunk, "service_tier", None) or served_tier
                 if not chunk.choices:
                     continue
-                # abort check FIRST — short-circuit before doing any work
-                if await redis.exists(a_key):
-                    await self._save_partial(
-                        accumulator, run_id, node_id, redis, message_id, build_io
-                    )
-                    raise AbortSignalError(run_id, node_id)
-
                 choice = chunk.choices[0]
                 delta = choice.delta
                 if delta is None:
@@ -1175,13 +1179,17 @@ class GenericProvider(StreamingTurnProvider):
         await self._write_inflight_meta(redis, run_id, node_id, message_id, delta_seq_base)
 
         try:
-            async for ev in _watched(stream):
+            events = ticking(_watched(stream))
+            async for ev in events:
                 if await redis.exists(a_key):
+                    await events.aclose()
                     await self._save_partial_blocks(
                         text_parts, thinking_parts, run_id, node_id, redis,
                         message_id, build_io,
                     )
                     raise AbortSignalError(run_id, node_id)
+                if ev is None:
+                    continue
                 etype = getattr(ev, "type", "")
                 if etype == "response.completed":
                     final_response = ev.response

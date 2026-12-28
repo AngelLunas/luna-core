@@ -64,6 +64,7 @@ from luna_core.llm.providers._turn import (
     compaction_text,
 )
 from luna_core.llm.context import ContextPolicy, compaction_block
+from luna_core.llm.stop import ticking
 from luna_core.llm.tool_progress import ToolWriting
 from luna_core.models.event import AgentMessageRole, RunEventType
 from luna_core.services.usage import record_usage, usage_context, usage_scope
@@ -1090,13 +1091,17 @@ class AnthropicProvider(StreamingTurnProvider):
         a_key = abort_key(run_id)
         try:
             async with self._client.beta.messages.stream(**request) as stream:
-                async for event in stream:
+                events = ticking(stream)
+                async for event in events:
                     if await redis.exists(a_key):
+                        await events.aclose()
                         await self._save_partial_blocks(
                             turn.text_parts, turn.thinking_parts, run_id, node_id,
                             redis, turn.message_id, build_io,
                         )
                         raise AbortSignalError(run_id, node_id)
+                    if event is None:
+                        continue
                     await self._on_event(event, turn, run_id, node_id, redis, build_io)
                 return await stream.get_final_message()
         except AbortSignalError:

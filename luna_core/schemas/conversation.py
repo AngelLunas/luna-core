@@ -40,6 +40,9 @@ class ConversationMessageRead(BaseModel):
     role: str
     content: list
     is_partial: bool
+    # A user's message whose answer they stopped before it said anything:
+    # ``answer_last`` asks for it.
+    stopped: bool = False
     # Authoring agent of an assistant row (canonical name); None on user rows
     # and on rows persisted before attribution existed.
     agent_name: str | None = None

@@ -78,10 +78,11 @@ from luna_core.services.usage import usage_context
 from luna_core.services.flow import build_run_stream_snapshot
 from luna_core.services.conversation import (
     ConversationNotFound,
+    close_stopped_turn,
     create_conversation,
     delete_conversation,
-    finalize_partial_messages,
     get_conversation,
+    last_user_message,
     list_conversations,
     list_messages,
     update_conversation_title,
@@ -460,6 +461,7 @@ async def _send_turn(
     user: Any,
 ) -> SendMessageResponse:
     """The turn itself, run under the conversation's turn lock."""
+    await _forget_stop(redis, conversation_id)
     # Snapshot now (pre-turn), while the row is fresh: whether this conversation
     # still needs an auto-title. Used after the turn to titling off the hot path.
     needs_title = conversation.title is None
@@ -489,10 +491,6 @@ async def _send_turn(
         resolver, db, conversation, query=query, io=io
     )
     timing.mark("route")
-
-    # Clear any stale abort flag from a prior turn (the key lingers for its TTL
-    # and is never auto-cleared) so it can't kill this fresh turn.
-    await redis.delete(abort_key(conversation_id))
 
     attachments = payload.attachment_blocks() or None
     try:
@@ -533,13 +531,10 @@ async def _send_turn(
         if agent.id != first_agent.id:
             timing.mark("handoff")
     except AbortSignalError:
-        # The user stopped the turn. The provider persisted the streamed-so-far
-        # text as a PARTIAL message; promote it to final so it stays in the thread
-        # (list_messages hides partials). Clear the flag for the next turn.
-        await redis.delete(abort_key(conversation_id))
-        await finalize_partial_messages(db, conversation_id)
         timing.log(conversation_id, agent, "aborted")
-        return SendMessageResponse(conversation_id=conversation_id, status="aborted")
+        return await _stopped_response(db, redis, conversation_id)
+    if payload.answer_last:
+        await _mark_answered(db, conversation_id)
     response = await _turn_response(db, request, conversation_id, agent, user.id, result)
     timing.mark("respond")
     timing.log(conversation_id, agent, response.status)
@@ -748,6 +743,7 @@ async def _wait_or_resume(
         )
 
     # All resolved → resume the turn.
+    await _forget_stop(redis, conversation_id)
     runner = _chat_runner(request)
     agent = await _resuming_agent(
         _agent_resolver(request), db, conversation, agent_name,
@@ -757,23 +753,26 @@ async def _wait_or_resume(
     # place, memory, the card a linked conversation is about): the model's
     # closing message after an approval must not forget where it is. ``None``
     # query, as on a handoff — the provider decides what it needs it for.
-    result = await runner.resume(
-        agent=agent,
-        conversation_id=conversation_id,
-        db=db,
-        redis=redis,
-        system_prompt=await _augment_system_prompt(
-            request, db, conversation, agent, None
-        ),
-        extra_call_context=await _call_context(request, db, user.id),
-        image_resolver=await _image_resolver(
-            request, db, conversation, agent, user.id
-        ),
-        context_policy=await _context_policy(request, db, agent),
-    )
-    agent, result = await _follow_handoffs(
-        db, request, conversation, redis, user.id, agent, result
-    )
+    try:
+        result = await runner.resume(
+            agent=agent,
+            conversation_id=conversation_id,
+            db=db,
+            redis=redis,
+            system_prompt=await _augment_system_prompt(
+                request, db, conversation, agent, None
+            ),
+            extra_call_context=await _call_context(request, db, user.id),
+            image_resolver=await _image_resolver(
+                request, db, conversation, agent, user.id
+            ),
+            context_policy=await _context_policy(request, db, agent),
+        )
+        agent, result = await _follow_handoffs(
+            db, request, conversation, redis, user.id, agent, result
+        )
+    except AbortSignalError:
+        return await _stopped_response(db, redis, conversation_id)
     response = await _turn_response(db, request, conversation_id, agent, user.id, result)
     _maybe_spawn_auto_title(
         request, conversation_id, conversation.user_id, agent, response, needs_title
@@ -1034,6 +1033,8 @@ async def _follow_handoffs(
                     context_policy=await _context_policy(request, db, next_agent),
                     trailing_note=_note(again=True),
                 )
+        except AbortSignalError:
+            raise  # The user stopped the turn, whoever was answering it.
         except Exception:  # noqa: BLE001 — the turn before it is saved; a failed hop is not a failed send
             # The user's message and the last agent's reply are already in the
             # conversation, and the new agent holds it for the next message:
@@ -1072,31 +1073,42 @@ async def _reads_preamble_as_background(db: AsyncSession | None, agent: Agent) -
     return kind is not None and kind not in _PREAMBLE_ENOUGH
 
 
+async def _forget_stop(redis: Any, conversation_id: uuid.UUID) -> None:
+    """Drop the stop a finished turn left behind (its key outlives it), first
+    thing in a turn: one asked from here on is for this turn, the agent still
+    being chosen included."""
+    await redis.delete(abort_key(conversation_id))
+
+
+async def _stopped_response(
+    db: AsyncSession, redis: Any, conversation_id: uuid.UUID
+) -> SendMessageResponse:
+    """The user stopped the turn: settle what it left and say so."""
+    await _forget_stop(redis, conversation_id)
+    await close_stopped_turn(db, conversation_id)
+    return SendMessageResponse(conversation_id=conversation_id, status="aborted")
+
+
+async def _mark_answered(db: AsyncSession, conversation_id: uuid.UUID) -> None:
+    row = await last_user_message(db, conversation_id)
+    if row is not None and row.stopped:
+        row.stopped = False
+        await db.commit()
+
+
 async def _unanswered_text(db: AsyncSession | None, conversation_id: uuid.UUID) -> str | None:
-    """The words of the conversation's last message when it is the user's and
-    nothing answered it (a turn they stopped before it said anything); None
-    otherwise. A tool result is the user's role but not their words."""
+    """The words of the user's last message when it still waits for an answer:
+    they stopped the turn before it said anything, however far it had got, or
+    nothing at all came after it. None otherwise."""
     if db is None:
         return None
-    row = await db.scalar(
-        select(ConversationMessage)
-        .where(
-            ConversationMessage.conversation_id == conversation_id,
-            ConversationMessage.is_partial.is_(False),
-        )
-        .order_by(ConversationMessage.sequence.desc())
-        .limit(1)
-    )
-    if row is None or row.role is not ConversationMessageRole.user:
-        return None
-    blocks = row.content if isinstance(row.content, list) else []
-    if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
+    row = await last_user_message(db, conversation_id)
+    if row is None or not (row.stopped or row.sequence == await _last_sequence(db, conversation_id)):
         return None
     words = " ".join(
-        str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+        str(b.get("text") or "") for b in row.content if isinstance(b, dict) and b.get("type") == "text"
     ).strip()
-    has_media = any(isinstance(b, dict) and b.get("type") in ("image", "video") for b in blocks)
-    return words or ("(media)" if has_media else None)
+    return words or "(media)"
 
 
 async def _last_sequence(db: AsyncSession | None, conversation_id: uuid.UUID) -> int | None:

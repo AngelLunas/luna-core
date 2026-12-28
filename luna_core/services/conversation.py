@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from luna_core.models.conversation import Conversation, ConversationMessage
+from luna_core.models.conversation import Conversation, ConversationMessage, ConversationMessageRole
 
 
 class ConversationNotFound(LookupError):
@@ -127,23 +127,57 @@ async def list_messages(
     return list(result.scalars().all())
 
 
-async def finalize_partial_messages(
+async def last_user_message(
     db: AsyncSession, conversation_id: uuid.UUID
-) -> int:
-    """Promote a conversation's partial assistant rows to final (is_partial=False).
-
-    Used when a turn is aborted: the text streamed-so-far was persisted as a
-    partial, but the user chose to stop there, so that text IS the turn's final
-    content and must show in the thread (``list_messages`` hides partials).
-    Returns how many rows were promoted.
-    """
-    result = await db.execute(
-        update(ConversationMessage)
+) -> ConversationMessage | None:
+    """The last thing the user said or sent. Tool results and context notes
+    ride the user's role too, and are not theirs."""
+    return await db.scalar(
+        select(ConversationMessage)
         .where(
             ConversationMessage.conversation_id == conversation_id,
-            ConversationMessage.is_partial.is_(True),
+            ConversationMessage.role == ConversationMessageRole.user,
+            or_(*(ConversationMessage.content.contains([{"type": kind}]) for kind in _USERS_OWN)),
         )
-        .values(is_partial=False)
+        .order_by(ConversationMessage.sequence.desc())
+        .limit(1)
     )
+
+
+#: The blocks a user's own message is made of.
+_USERS_OWN = ("text", "image", "video", "audio")
+
+
+def _has_words(row: ConversationMessage) -> bool:
+    return any(
+        isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()
+        for b in row.content or []
+    )
+
+
+async def close_stopped_turn(db: AsyncSession, conversation_id: uuid.UUID) -> bool:
+    """Settle the conversation after the user stopped its turn. Words that
+    were streaming are the reply they chose to cut there: the partial row
+    becomes final and shows in the thread. A partial with only reasoning is no
+    reply and goes — kept, it stood as the last answer. With no words, the
+    user's message is marked ``stopped``: it still waits for its answer.
+    Returns whether it does."""
+    asked = await last_user_message(db, conversation_id)
+    partials = await db.scalars(
+        select(ConversationMessage).where(
+            ConversationMessage.conversation_id == conversation_id,
+            ConversationMessage.is_partial.is_(True),
+            ConversationMessage.sequence > (asked.sequence if asked else 0),
+        )
+    )
+    said = False
+    for row in partials.all():
+        if _has_words(row):
+            row.is_partial = False
+            said = True
+        else:
+            await db.delete(row)
+    if asked is not None:
+        asked.stopped = not said
     await db.commit()
-    return result.rowcount or 0
+    return asked is not None and not said

@@ -85,6 +85,10 @@ class SystemTool:
     # call of a message that already says something is quiet and none failed,
     # the turn ends with that message: the model's next pass only said it again.
     quiet: bool = False
+    # It changes nothing: when the user stops the turn while it runs, it is
+    # dropped at once. A tool without the mark is let finish, so nothing is
+    # ever left half written.
+    reads_only: bool = False
     # A call the user sees (a question on screen, a form) that must never reach
     # them without words: when the model calls it with no text of its own, it
     # is asked once for the message that goes with it, and this cue says what

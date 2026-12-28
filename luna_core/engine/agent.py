@@ -29,7 +29,7 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from types import SimpleNamespace
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,8 +44,10 @@ from luna_core.engine.client_view import for_client
 from luna_core.engine.streaming import AgentIO
 from luna_core.engine.tool_input import read_tool_input
 from luna_core.llm.context import ContextPolicy
+from luna_core.llm.base import AbortSignalError
 from luna_core.llm.base import ToolDefinition as LLMToolDefinition
 from luna_core.llm.router import LLMRouter
+from luna_core.llm.stop import stop_asked, unless_stopped
 from luna_core.mcp.client import MCPClient
 from luna_core.mcp.schemas import ToolDefinition as MCPToolDefinition
 from luna_core.mcp.system_tools import SystemTool, SystemToolRegistry, get_default_registry
@@ -84,6 +86,16 @@ _ALREADY_READ = (
     " Your message beside this call already reached the user: fix the call and send it again with no "
     "new words, unless what failed changes what you told them."
 )
+
+
+def _not_run(tool_use_id: str) -> dict[str, Any]:
+    """The result of a call the user's stop left undone."""
+    return {
+        "type": "tool_result",
+        "tool_use_id": tool_use_id,
+        "content": "Not run: the user stopped the turn. Make it again if it is still needed.",
+        "is_error": True,
+    }
 
 
 def _after_words(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -960,16 +972,28 @@ class AgentRunner:
         emitter: AgentIO,
         node_id: str,
         already_ran: dict[str, dict[str, Any]] | None = None,
+        stoppable: bool = True,
+        as_read: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> tuple[list[dict[str, Any]], bool, Any]:
         """Run a turn's ``tool_use`` blocks into ``tool_result`` blocks.
 
         When ``decisions`` is supplied (resume after approval), a tool_use whose
         approval was **rejected** yields a rejection tool_result instead of
         running; approved or never-gated ones run normally. Returns
-        ``(tool_result_blocks, terminal_called, terminal_value)``."""
+        ``(tool_result_blocks, terminal_called, terminal_value)``.
+
+        A stop asked by the user ends the turn here (``AbortSignalError``):
+        a call that only reads is dropped, one that writes finishes, and the
+        rest never start. What ran is stored first, read through ``as_read``,
+        so an answer asked for later goes on from it and writes nothing
+        twice. Still run in spite of the stop: a call the user approved, and
+        the quiet ones, which close a reply already on screen."""
         tool_result_blocks: list[dict[str, Any]] = []
         terminal_value: Any = None
         terminal_called = False
+        redis = call_context.get("redis") if stoppable else None
+        scope_id = call_context.get("scope_id")
+        stopped = False
         for tool_use in tool_uses:
             tool_name = tool_use.get("name", "")
             tool_input = tool_use.get("input", {}) or {}
@@ -1016,6 +1040,13 @@ class AgentRunner:
                     },
                 )
                 continue
+
+            system_tool = system_by_name.get(tool_name)
+            if decision is None and not (system_tool is not None and system_tool.quiet):
+                stopped = stopped or await stop_asked(redis, scope_id)
+                if stopped:
+                    tool_result_blocks.append(_not_run(tool_call_id))
+                    continue
 
             # The approval holds the input as it was read before it was put to
             # the user (JSON text decoded, then expanded); the stored call is
@@ -1076,11 +1107,17 @@ class AgentRunner:
                 },
             )
 
-            system_tool = system_by_name.get(tool_name)
             if system_tool is not None:
-                payload_content, is_error, images = await _invoke_system_tool(
-                    system_tool, tool_input, call_context
-                )
+                running = _invoke_system_tool(system_tool, tool_input, call_context)
+                if system_tool.reads_only and decision is None and redis is not None:
+                    try:
+                        payload_content, is_error, images = await unless_stopped(redis, scope_id, node_id, running)
+                    except AbortSignalError:
+                        stopped = True
+                        tool_result_blocks.append(_not_run(tool_call_id))
+                        continue
+                else:
+                    payload_content, is_error, images = await running
                 if edited:
                     payload_content = _note_edited(payload_content, tool_input)
                 elif approved and not is_error:
@@ -1142,6 +1179,13 @@ class AgentRunner:
                 },
             )
 
+        if stopped:
+            await emitter.save_message(
+                node_id=node_id,
+                role=AgentMessageRole.user,
+                content=as_read(tool_result_blocks) if as_read else tool_result_blocks,
+            )
+            raise AbortSignalError(scope_id, node_id)
         return tool_result_blocks, terminal_called, terminal_value
 
     async def _end(self, exit_: tuple[str, Any], output_schema: Any) -> Any:
@@ -1218,6 +1262,8 @@ class AgentRunner:
             call_context=call_context,
             emitter=emitter,
             node_id=node_id,
+            # The reply is already on screen: a stop has nothing left to cut.
+            stoppable=False,
         )
         await emitter.save_message(node_id=node_id, role=AgentMessageRole.user, content=ran)
         messages.append({"role": "user", "content": ran})
@@ -1289,6 +1335,9 @@ class AgentRunner:
             if ap.tool_use_id in turn_ids
             for block in (ap.ran_beside or [])
         }
+        # The words beside the cards were the reply: the decided calls come
+        # back saying so, and the loop knows the turn has spoken.
+        spoke = _has_words(history[-1].get("content") or [])
         tool_result_blocks, _terminal, _terminal_value = (
             await self._execute_tool_uses(
                 tool_uses,
@@ -1298,11 +1347,9 @@ class AgentRunner:
                 emitter=emitter,
                 node_id=node_id,
                 already_ran=already_ran,
+                as_read=(lambda results: _after_reply(results, decisions)) if spoke else None,
             )
         )
-        # The words beside the cards were the reply: the decided calls come
-        # back saying so, and the loop knows the turn has spoken.
-        spoke = _has_words(history[-1].get("content") or [])
         if spoke:
             tool_result_blocks = _after_reply(tool_result_blocks, decisions)
         await emitter.save_message(

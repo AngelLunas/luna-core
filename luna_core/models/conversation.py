@@ -123,6 +123,11 @@ class ConversationMessage(Base):
     is_partial: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # On a user's message: they stopped its answer before it said anything, so
+    # it still waits for one (services.conversation.close_stopped_turn).
+    stopped: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # Which agent authored an assistant turn (canonical agent name, not an FK
     # — see the module docstring: the primitive stays decoupled from agents).
     # A multi-agent host renders per-bubble identity from this when reloading
