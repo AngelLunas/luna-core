@@ -32,7 +32,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-import jwt
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, status, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,7 +44,7 @@ from luna_core.core.dependencies import (
     get_redis_client,
 )
 from luna_core.core.config import settings
-from luna_core.core.security import decode_access_token
+from luna_core.core.security import user_id_from_ws
 from luna_core.engine.agent import SuspendedForApproval
 from luna_core.engine.chat import ChatRunner, ConversationIO
 from luna_core.engine.client_view import history_for_client
@@ -811,31 +810,11 @@ def get_ws_manager() -> WebSocketManager:
     return _ws_manager
 
 
-def _user_from_token(token: str | None) -> uuid.UUID | None:
-    """Decode an access token (passed as a WS query param, since browsers can't
-    set WebSocket headers) → the user id, or None if missing/invalid/expired."""
-    if not token:
-        return None
-    try:
-        payload = decode_access_token(token)
-    except jwt.InvalidTokenError:  # covers expired (ExpiredSignatureError subclass)
-        return None
-    sub = payload.get("sub")
-    try:
-        return uuid.UUID(sub) if sub else None
-    except (ValueError, TypeError):
-        return None
-
-
 @router.websocket("/{conversation_id}/stream")
-async def stream(
-    websocket: WebSocket,
-    conversation_id: uuid.UUID,
-    token: str | None = None,
-) -> None:
+async def stream(websocket: WebSocket, conversation_id: uuid.UUID) -> None:
     # Authenticate the socket: a valid access token whose user owns this
     # conversation. Reject before accepting otherwise (the stream is per-user).
-    user_id = _user_from_token(token)
+    user_id = user_id_from_ws(websocket)
     if user_id is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

@@ -6,6 +6,7 @@ from typing import Any
 
 import bcrypt
 import jwt
+from starlette.requests import HTTPConnection
 
 from luna_core.core.config import settings
 
@@ -49,15 +50,25 @@ def decode_access_token(token: str) -> dict[str, Any]:
     )
 
 
-def user_id_from_ws_token(token: str | None) -> uuid.UUID | None:
-    """Resolve the user id from an access token passed as a WebSocket query
-    param (browsers can't set WS headers). None on any failure — the caller
-    decides how to reject the socket."""
+def _ws_access_token(websocket: HTTPConnection) -> str | None:
+    """The access token of a WebSocket handshake: the ``Authorization: Bearer``
+    header, or the ``token`` query param for the clients that can't set headers
+    (browsers). The header wins: a query string ends up in access logs."""
+    scheme, _, credentials = websocket.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "bearer":
+        return credentials.strip() or None
+    return websocket.query_params.get("token")
+
+
+def user_id_from_ws(websocket: HTTPConnection) -> uuid.UUID | None:
+    """The user a WebSocket handshake authenticates as. None on any failure —
+    the caller decides how to reject the socket."""
+    token = _ws_access_token(websocket)
     if not token:
         return None
     try:
         payload = decode_access_token(token)
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError:  # covers expired (ExpiredSignatureError subclass)
         return None
     sub = payload.get("sub")
     try:

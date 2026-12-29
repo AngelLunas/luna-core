@@ -1,6 +1,6 @@
 """Generic realtime voice-transcription WebSocket.
 
-``WS /voice/transcribe?token=<jwt>`` — authenticate, resolve the STT
+``WS /voice/transcribe`` — authenticate, resolve the STT
 credential from the LLM-provider registry, then hand the socket to the
 bidirectional proxy in ``services.voice_transcription``. Not tied to any
 conversation: transcribing voice is useful for any input surface of any
@@ -19,7 +19,7 @@ from fastapi import APIRouter, WebSocket, status
 
 from luna_core.core.config import settings
 from luna_core.core.db import AsyncSessionLocal
-from luna_core.core.security import user_id_from_ws_token
+from luna_core.core.security import user_id_from_ws
 from luna_core.schemas.voice import (
     InvalidVoiceFrame,
     VoiceError,
@@ -44,9 +44,9 @@ router = APIRouter(prefix="/voice", tags=["voice"])
 
 
 @router.websocket("/transcribe")
-async def transcribe(websocket: WebSocket, token: str | None = None) -> None:
+async def transcribe(websocket: WebSocket) -> None:
     # Authenticate before accepting — an invalid token rejects the handshake.
-    user_id = user_id_from_ws_token(token)
+    user_id = user_id_from_ws(websocket)
     if user_id is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
