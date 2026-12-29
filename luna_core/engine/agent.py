@@ -1058,6 +1058,11 @@ class AgentRunner:
                 )
             if tool_name in system_by_name and system_by_name[tool_name].expand_input is not None:
                 expanded, problems = await _expanded(system_by_name[tool_name], tool_input, call_context)
+                if problems and decision is not None and decision.status == ToolApprovalStatus.approved.value:
+                    # It was read and checked before the user was asked: what a
+                    # check says of it now never undoes their yes. It runs as
+                    # they saw it, and the handler says what it cannot do.
+                    expanded, problems = dict(decision.tool_input or tool_input), []
                 if problems:
                     content = (
                         "Not run: its input cannot be used. " + "; ".join(problems)

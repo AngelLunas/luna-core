@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from types import SimpleNamespace
@@ -182,3 +183,28 @@ async def test_an_approved_expanded_call_is_not_taken_for_an_edit():
     )
     assert seen == [{"crop": "Huerto", "phases": DRAFT}]
     assert "edited_by_user" not in json.loads(blocks[0]["content"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ToolApprovalStatus.approved.value, None])
+async def test_an_approved_call_runs_as_seen_when_its_expansion_no_longer_passes(status):
+    seen: list = []
+    approval = ToolApproval(
+        tool_use_id="p1", tool_name="create_crop_plan", status=status,
+        tool_input={"crop": "Huerto", "phases": [{"name": "Vegetativo"}]},
+    ) if status else None
+    tool = _plan_tool(seen)
+
+    async def refuses(args, call_context):
+        raise ValueError("a rule written since")
+
+    tool = dataclasses.replace(tool, expand_input=refuses)
+    [block], _t, _v = await AgentRunner(llm_router=SimpleNamespace(), mcp_client=SimpleNamespace())._execute_tool_uses(
+        [_call("p1", from_draft=True)], decisions={"p1": approval} if approval else {},
+        system_by_name={"create_crop_plan": tool}, call_context={}, emitter=_Emitter(), node_id="chat",
+    )
+    if approval:
+        assert seen == [{"crop": "Huerto", "phases": [{"name": "Vegetativo"}]}]
+        assert not block.get("is_error") and "edited_by_user" not in json.loads(block["content"])
+    else:
+        assert seen == [] and block["is_error"] and "a rule written since" in block["content"]
