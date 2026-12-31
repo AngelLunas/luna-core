@@ -49,6 +49,7 @@ from luna_core.llm.base import (
     LLMStreamStalled,
     ToolDefinition,
     abort_key,
+    call_max_seconds,
     delta_event_id,
     inflight_meta_key,
     key_sorted,
@@ -278,7 +279,8 @@ async def _watched(stream: Any, *, idle_s: float | None = None, total_s: float |
     are swallowed by the SDK and never come out as events, so they cannot hold
     this off — they do hold off the SDK's own read timeout, forever."""
     idle_s = settings.llm_stream_idle_seconds if idle_s is None else idle_s
-    total_s = settings.llm_call_max_seconds if total_s is None else total_s
+    if total_s is None:
+        total_s = call_max_seconds() or settings.llm_call_max_seconds
     events = stream.__aiter__()
     started = time.monotonic()
     while True:

@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from luna_core.llm.base import LLMStreamStalled
+from luna_core.llm.base import LLMStreamStalled, calls_within
 from luna_core.llm.providers.generic import _watched
 from tests.test_llm_router_retry import _FakeProvider, _call, _router
 
@@ -55,6 +55,13 @@ async def test_a_stream_that_never_ends_is_cut_at_the_cap():
     # Events keep coming, each inside the quiet limit, but the call has a cap.
     with pytest.raises(LLMStreamStalled, match="no end"):
         await _drain(_Stream([0.05] * 100), idle_s=1, total_s=0.3)
+
+
+@pytest.mark.asyncio
+async def test_a_run_can_leave_its_calls_less_than_the_setting():
+    with calls_within(0.3), pytest.raises(LLMStreamStalled, match="no end"):
+        await asyncio.create_task(_drain(_Stream([0.05] * 100), idle_s=1))
+    assert await _drain(_Stream([0.05] * 10), idle_s=1) == ["event"] * 10
 
 
 @pytest.mark.asyncio

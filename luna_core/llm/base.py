@@ -18,7 +18,9 @@ content-block list used throughout luna-core. The canonical format is:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, Field
@@ -67,6 +69,25 @@ class LLMStreamStalled(RuntimeError):
     server's keep-alive pings never reach the SDK's caller, so they hold the
     read timeout off forever; this is what ends such a turn. The router tries
     the turn once more, then hands it to the fallback."""
+
+
+#: The seconds one model call may take in this context; None is the setting's.
+_call_max_seconds: ContextVar[float | None] = ContextVar("luna_core_call_max_seconds", default=None)
+
+
+def call_max_seconds() -> float | None:
+    return _call_max_seconds.get()
+
+
+@contextmanager
+def calls_within(seconds: float) -> Iterator[None]:
+    """Every model call made inside ends as stalled past ``seconds``: for a run
+    whose own time limit leaves no room for one that never stops writing."""
+    token = _call_max_seconds.set(seconds)
+    try:
+        yield
+    finally:
+        _call_max_seconds.reset(token)
 
 
 class LLMRefusalError(RuntimeError):
