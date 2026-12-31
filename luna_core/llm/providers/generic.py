@@ -39,6 +39,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from luna_core.core.config import settings
+from luna_core.core.nul import without_nul
 from luna_core.engine.emitter import EventEmitter, publish_run_event
 from luna_core.llm.base import (
     SYSTEM_CONTEXT_SPLIT,
@@ -543,7 +544,7 @@ def _responses_output_to_blocks(
                     "queries": queries,
                 }
             )
-    return blocks, thinking_text
+    return without_nul(blocks), thinking_text
 
 
 class _ResponsesUsage:
@@ -621,7 +622,7 @@ class _StreamAccumulator:
                     "input": args,
                 }
             )
-        return blocks, thinking_text
+        return without_nul(blocks), thinking_text
 
 
 def _extract_thinking_from_choice_delta(delta: Any) -> str | None:

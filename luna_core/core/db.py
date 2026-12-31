@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from luna_core.core.config import settings
+from luna_core.core.nul import json_for_db
 
 
 class Base(DeclarativeBase):
@@ -20,6 +21,7 @@ engine = create_async_engine(
     max_overflow=settings.database_max_overflow,
     pool_pre_ping=True,
     echo=settings.debug,
+    json_serializer=json_for_db,
 )
 
 
